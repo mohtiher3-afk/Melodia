@@ -47,16 +47,24 @@ import com.example.ui.theme.SpaceMonoFontFamily
 @Composable
 fun RhymeDialog(
     query: String,
+    providerId: String,
     onInsert: (String) -> Unit,
     onDismiss: () -> Unit
 ) {
     var isLoading by remember { mutableStateOf(true) }
     var result by remember { mutableStateOf<RhymeResult?>(null) }
     var lastInserted by remember { mutableStateOf<String?>(null) }
+    val context = androidx.compose.ui.platform.LocalContext.current
 
     LaunchedEffect(query) {
         isLoading = true
-        result = runCatching { RhymeAnalyzer.findRhymes(query) }.getOrNull()
+        result = try {
+            RhymeAnalyzer.findRhymes(query, providerId, context)
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            null
+        }
         isLoading = false
     }
 

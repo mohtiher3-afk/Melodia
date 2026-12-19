@@ -304,6 +304,9 @@
     <string name="status_draft_restored">استُعيدت المسودة // %1$s</string>
     <string name="status_analyzing_sentiment">جارٍ تحليل المشاعر…</string>
     <string name="status_sentiment_result">المشاعر: %1$s</string>
+    <string name="status_sentiment_estimate">المشاعر (تقدير بالكلمات المفتاحية): %1$s</string>
     <string name="status_preset_saved">حُفظ الإعداد المسبق // %1$s</string>
+    <string name="status_sentiment_failed">فشل تحليل المشاعر: %1$s</string>
+    <string name="status_preset_failed">تعذر حفظ الإعداد المسبق: %1$s</string>
     <string name="status_preset_loaded">حُمّل الإعداد المسبق // %1$s</string>
 </resources>

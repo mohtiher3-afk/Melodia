@@ -59,7 +59,8 @@ class GeminiNanoLlmProvider : LlmProvider {
         prompt: String,
         systemPrompt: String?,
         temperature: Float,
-        maxTokens: Int
+        maxTokens: Int,
+        expectJson: Boolean
     ): LlmResponse = withContext(Dispatchers.Default) {
         val model = client()
         val status = model.checkStatus()

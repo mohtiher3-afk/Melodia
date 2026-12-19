@@ -31,12 +31,15 @@ interface LlmProvider {
      * @param systemPrompt optional system/instruction prompt.
      * @param temperature sampling temperature (0..2). Provider may clamp.
      * @param maxTokens maximum output tokens.
+     * @param expectJson caller will parse the reply as JSON; providers that
+     * support structured output should request it.
      */
     suspend fun generate(
         prompt: String,
         systemPrompt: String? = null,
         temperature: Float = 0.7f,
-        maxTokens: Int = 1024
+        maxTokens: Int = 1024,
+        expectJson: Boolean = false
     ): LlmResponse
 }
 

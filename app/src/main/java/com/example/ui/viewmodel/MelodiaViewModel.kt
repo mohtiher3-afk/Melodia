@@ -34,6 +34,7 @@ import com.example.domain.VideoResolution
 import com.example.service.PlaybackIslandService
 import com.example.network.GeneratedSongDraft
 import com.example.network.KaraokeLyrics
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -123,6 +124,18 @@ class MelodiaViewModel(application: Application) : AndroidViewModel(application)
     val audioPlayerManager = AudioPlayerManager.getInstance(application)
     private var autoSaveJob: Job? = null
     private var sentimentJob: Job? = null
+    private var lyricsJob: Job? = null
+    private var promptJob: Job? = null
+    private var coverJob: Job? = null
+    private var importJob: Job? = null
+    private var exportJob: Job? = null
+
+    /**
+     * Incremented on every song switch. Async work captures it at start and
+     * discards its result if the user has since opened another song, instead
+     * of writing the old song's result into the new draft.
+     */
+    private var songGeneration = 0
 
     private val _studioState = MutableStateFlow(StudioUiState())
     val studioState: StateFlow<StudioUiState> = _studioState.asStateFlow()
@@ -147,6 +160,10 @@ class MelodiaViewModel(application: Application) : AndroidViewModel(application)
     val llmProviderId: StateFlow<String> = _llmProviderId.asStateFlow()
 
     fun updateLlmProvider(id: String) {
+        if (id != com.example.network.llm.LlmProviderFactory.PROVIDER_GEMMA3_LOCAL) {
+            // Release the ~600 MB local engine when switching away from it.
+            com.example.network.llm.LlmProviderFactory.closeGemma()
+        }
         _llmProviderId.value = id
         prefs.edit().putString("llm_provider_id", id).apply()
         refreshNanoStatus()
@@ -164,6 +181,8 @@ class MelodiaViewModel(application: Application) : AndroidViewModel(application)
         viewModelScope.launch {
             _nanoStatus.value = try {
                 com.example.network.llm.GeminiNanoLlmProvider().probeStatus()
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 null
             }
@@ -227,12 +246,17 @@ class MelodiaViewModel(application: Application) : AndroidViewModel(application)
 
     /** Cancels a pending autosave so it cannot write the old song over the new one. */
     private fun beginSongSwitch() {
+        songGeneration++
         autoSaveJob?.cancel()
         autoSaveJob = null
-        // A sentiment result computed for the previous song must not land on
-        // the newly opened one.
+        // Work computed for the previous song must not land on the newly
+        // opened one.
         sentimentJob?.cancel()
         sentimentJob = null
+        promptJob?.cancel()
+        promptJob = null
+        coverJob?.cancel()
+        coverJob = null
     }
 
     init {
@@ -345,7 +369,8 @@ class MelodiaViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun generateLyricsOnly() {
-        viewModelScope.launch {
+        if (lyricsJob?.isActive == true) return
+        lyricsJob = viewModelScope.launch {
             IslandController.start(s(R.string.island_lyrics_generation))
             val state = _studioState.value
             _studioState.update {
@@ -357,6 +382,8 @@ class MelodiaViewModel(application: Application) : AndroidViewModel(application)
             }
             val provider = try {
                 com.example.network.llm.LlmProviderFactory.create(_llmProviderId.value, getApplication())
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 _studioState.update {
                     it.copy(
@@ -373,6 +400,8 @@ class MelodiaViewModel(application: Application) : AndroidViewModel(application)
             }
             val providerAvailable = try {
                 provider.checkReady()
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 _studioState.update {
                     it.copy(
@@ -442,6 +471,8 @@ class MelodiaViewModel(application: Application) : AndroidViewModel(application)
                 recordVersionHistory(completedDraft)
                 triggerDebouncedAutoSave()
                 analyzeSentiment()
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 IslandController.fail(s(R.string.island_lyrics_failed))
                 _studioState.update {
@@ -459,6 +490,7 @@ class MelodiaViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun generateMusicPromptOnly() {
+        if (promptJob?.isActive == true) return
         val draft = _studioState.value.currentDraft
         if (draft == null) {
             _studioState.update {
@@ -466,7 +498,8 @@ class MelodiaViewModel(application: Application) : AndroidViewModel(application)
             }
             return
         }
-        viewModelScope.launch {
+        val generation = songGeneration
+        promptJob = viewModelScope.launch {
             _studioState.update {
                 it.copy(
                     isPolishingPrompt = true,
@@ -485,11 +518,13 @@ class MelodiaViewModel(application: Application) : AndroidViewModel(application)
                     providerId = _llmProviderId.value,
                     appContext = getApplication()
                 )
-                val updatedDraft = draft.copy(promptText = polishResult.prompt)
+                if (generation != songGeneration) return@launch
                 _studioState.update {
                     it.copy(
                         isPolishingPrompt = false,
-                        currentDraft = updatedDraft,
+                        // Update only the prompt on the *current* draft so
+                        // edits made while polishing are not overwritten.
+                        currentDraft = it.currentDraft?.copy(promptText = polishResult.prompt),
                         statusMessage = if (polishResult.usedFallback) {
                             s(R.string.status_prompt_basic)
                         } else {
@@ -505,6 +540,8 @@ class MelodiaViewModel(application: Application) : AndroidViewModel(application)
                     )
                 }
                 triggerDebouncedAutoSave()
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 _studioState.update {
                     it.copy(
@@ -521,6 +558,7 @@ class MelodiaViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun generateCoverArtOnly() {
+        if (coverJob?.isActive == true) return
         val draft = _studioState.value.currentDraft
         if (draft == null) {
             _studioState.update {
@@ -528,7 +566,8 @@ class MelodiaViewModel(application: Application) : AndroidViewModel(application)
             }
             return
         }
-        viewModelScope.launch {
+        val generation = songGeneration
+        coverJob = viewModelScope.launch {
             IslandController.start(s(R.string.island_cover_drawing))
             _studioState.update {
                 it.copy(
@@ -545,16 +584,19 @@ class MelodiaViewModel(application: Application) : AndroidViewModel(application)
                     genre = draft.genre,
                     mood = draft.mood
                 )
+                if (generation != songGeneration) return@launch
                 IslandController.done(s(R.string.island_cover_complete))
                 _studioState.update {
                     it.copy(
                         isGeneratingCover = false,
-                        currentDraft = draft.copy(coverImagePath = coverPath),
+                        currentDraft = it.currentDraft?.copy(coverImagePath = coverPath),
                         statusMessage = s(R.string.status_cover_generated),
                         coverFeedback = GenerationFeedback(s(R.string.status_cover_ready))
                     )
                 }
                 triggerDebouncedAutoSave()
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 IslandController.fail(s(R.string.island_cover_failed))
                 _studioState.update {
@@ -572,9 +614,10 @@ class MelodiaViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun importLocalAudio(context: Context, uri: Uri) {
+        if (importJob?.isActive == true) return
         beginSongSwitch()
         audioPlayerManager.stopAudio()
-        viewModelScope.launch {
+        importJob = viewModelScope.launch {
             _studioState.update {
                 it.copy(
                     isImportingAudio = true,
@@ -707,6 +750,8 @@ class MelodiaViewModel(application: Application) : AndroidViewModel(application)
                 recordVersionHistory(updatedDraft)
                 triggerDebouncedAutoSave()
                 syncLyricsWithAudio(context)
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 _studioState.update {
                     it.copy(
@@ -794,7 +839,8 @@ class MelodiaViewModel(application: Application) : AndroidViewModel(application)
         val audioUri = metadata?.let { Uri.fromFile(it.localFile) }
         val wordTimings = karaoke?.wordTimings ?: emptyList()
 
-        viewModelScope.launch {
+        if (exportJob?.isActive == true) return
+        exportJob = viewModelScope.launch {
             IslandController.start(s(R.string.island_exporting_video))
             _studioState.update {
                 it.copy(
@@ -935,7 +981,8 @@ class MelodiaViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun regenerateCoverArt(song: Song) {
-        viewModelScope.launch {
+        if (coverJob?.isActive == true) return
+        coverJob = viewModelScope.launch {
             IslandController.start(s(R.string.island_cover_drawing))
             _studioState.update { it.copy(statusMessage = s(R.string.status_regenerating_cover, song.title)) }
             try {
@@ -950,6 +997,8 @@ class MelodiaViewModel(application: Application) : AndroidViewModel(application)
                 repository.updateSong(updated)
                 IslandController.done(s(R.string.island_cover_complete))
                 _studioState.update { it.copy(statusMessage = s(R.string.status_cover_saved, song.title)) }
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 IslandController.fail(s(R.string.island_cover_failed))
                 _studioState.update { it.copy(statusMessage = s(R.string.status_cover_note)) }
@@ -1067,6 +1116,8 @@ class MelodiaViewModel(application: Application) : AndroidViewModel(application)
                         activeDraftId = finalId
                     )
                 }
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 _studioState.update { it.copy(isAutoSaving = false) }
             }
@@ -1127,13 +1178,26 @@ class MelodiaViewModel(application: Application) : AndroidViewModel(application)
         sentimentJob?.cancel()
         sentimentJob = viewModelScope.launch {
             _studioState.update { it.copy(isAnalyzingSentiment = true, statusMessage = s(R.string.status_analyzing_sentiment)) }
-            val result = SentimentAnalyzer.analyzeLyrics(draft.lyrics)
-            _studioState.update {
-                it.copy(
-                    sentimentResult = result,
-                    isAnalyzingSentiment = false,
-                    statusMessage = s(R.string.status_sentiment_result, result.dominantTone)
-                )
+            try {
+                val result = SentimentAnalyzer.analyzeLyrics(draft.lyrics, _llmProviderId.value, getApplication())
+                _studioState.update {
+                    it.copy(
+                        sentimentResult = result,
+                        statusMessage = if (result.isEstimate) {
+                            s(R.string.status_sentiment_estimate, result.dominantTone)
+                        } else {
+                            s(R.string.status_sentiment_result, result.dominantTone)
+                        }
+                    )
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _studioState.update {
+                    it.copy(statusMessage = s(R.string.status_sentiment_failed, e.localizedMessage))
+                }
+            } finally {
+                _studioState.update { it.copy(isAnalyzingSentiment = false) }
             }
         }
     }
@@ -1151,12 +1215,19 @@ class MelodiaViewModel(application: Application) : AndroidViewModel(application)
                 bpm = state.selectedBpm,
                 reverb = state.vocalReverb
             )
-            presetRepository.savePreset(preset)
-            _studioState.update {
-                it.copy(
-                    isSavingPreset = false,
-                    statusMessage = s(R.string.status_preset_saved, name)
-                )
+            try {
+                presetRepository.savePreset(preset)
+                _studioState.update {
+                    it.copy(statusMessage = s(R.string.status_preset_saved, name))
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _studioState.update {
+                    it.copy(statusMessage = s(R.string.status_preset_failed, e.localizedMessage))
+                }
+            } finally {
+                _studioState.update { it.copy(isSavingPreset = false) }
             }
         }
     }
@@ -1202,6 +1273,9 @@ class MelodiaViewModel(application: Application) : AndroidViewModel(application)
 
     fun deleteModel(modelId: String) {
         val model = com.example.domain.LocalModelManager.AVAILABLE_MODELS.firstOrNull { it.id == modelId } ?: return
+        if (modelId == "gemma3_1b") {
+            com.example.network.llm.LlmProviderFactory.closeGemma()
+        }
         localModelManager.deleteModel(model)
     }
 }

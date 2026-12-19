@@ -145,7 +145,8 @@ class LlmProviderFactoryTest {
                 prompt: String,
                 systemPrompt: String?,
                 temperature: Float,
-                maxTokens: Int
+                maxTokens: Int,
+                expectJson: Boolean
             ) = throw UnsupportedOperationException()
         }
         assertTrue(provider.checkReady())

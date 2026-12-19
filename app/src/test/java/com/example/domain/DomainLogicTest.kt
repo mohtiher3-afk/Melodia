@@ -40,19 +40,23 @@ class DomainLogicTest {
     }
 
     @Test
-    fun parseLyricsIntoSections_ignoresTextBeforeFirstTag() {
+    fun parseLyricsIntoSections_keepsTextBeforeFirstTag() {
         val lyrics = "stray line\n[Verse 1]\nReal lyric"
 
         val sections = MusicEngine.parseLyricsIntoSections(lyrics)
 
-        assertEquals(1, sections.size)
-        assertEquals("Verse 1", sections[0].name)
-        assertEquals("Real lyric", sections[0].text)
+        // Lyrics before the first tag are kept, not silently dropped.
+        assertEquals(2, sections.size)
+        assertEquals("stray line", sections[0].text)
+        assertEquals("Verse 1", sections[1].name)
+        assertEquals("Real lyric", sections[1].text)
     }
 
     @Test
     fun parseLyricsIntoSections_returnsEmptyForPlainText() {
-        assertTrue(MusicEngine.parseLyricsIntoSections("just words").isEmpty())
+        val plain = MusicEngine.parseLyricsIntoSections("just words")
+        assertEquals(1, plain.size)
+        assertEquals("just words", plain[0].text)
         assertTrue(MusicEngine.parseLyricsIntoSections("").isEmpty())
     }
 

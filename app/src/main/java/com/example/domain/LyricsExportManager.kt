@@ -4,6 +4,7 @@ import android.content.Context
 import android.content.Intent
 import androidx.core.content.FileProvider
 import com.example.data.model.Song
+import com.example.network.KaraokeLyrics
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
@@ -24,37 +25,52 @@ object LyricsExportManager {
     }
 
     /**
-     * Standard Synchronized Lyrics Format (.lrc)
-     * Used worldwide by music players (Spotify, Apple Music, VLC, Poweramp, etc.)
+     * Standard Synchronized Lyrics Format (.lrc).
+     *
+     * When [karaoke] word timings exist, line timestamps come from the
+     * first word of each line. Without them the timings are evenly spread
+     * estimates and the header says so instead of claiming synchronization.
      */
-    fun generateLrcContent(song: Song): String {
+    fun generateLrcContent(song: Song, karaoke: KaraokeLyrics? = null): String {
         val sections = MusicEngine.parseLyricsIntoSections(song.lyrics)
+        val wordTimings = karaoke?.wordTimings.orEmpty()
+        val hasRealTimings = wordTimings.isNotEmpty()
         val sb = StringBuilder()
 
         sb.appendLine("[ti:${song.title}]")
         sb.appendLine("[ar:Melodia AI]")
         sb.appendLine("[al:${song.genre}]")
         sb.appendLine("[by:Melodia Studio (Nothing OS)]")
-        sb.appendLine("[re:Melodia Treblo Engine]")
+        sb.appendLine(
+            if (hasRealTimings) "[re:Melodia (word-timed)]"
+            else "[re:Melodia (estimated timings - not synchronized)]"
+        )
 
+        var wordIndex = 0
         sections.forEach { section ->
-            // Section header timestamp
-            sb.appendLine("[${formatTimestamp(section.startTimeMs)}][${section.name.uppercase(Locale.ROOT)}]")
-
             val lines = section.text.lines()
                 .map { it.trim() }
                 .filter { it.isNotBlank() }
 
-            if (lines.isNotEmpty()) {
-                val durationPerLine = if (lines.size > 1) {
-                    (section.endTimeMs - section.startTimeMs) / lines.size
-                } else {
-                    section.endTimeMs - section.startTimeMs
+            if (hasRealTimings) {
+                val sectionStart = wordTimings.getOrNull(wordIndex)?.startTimeMs ?: section.startTimeMs
+                sb.appendLine("[${formatTimestamp(sectionStart)}][${section.name.uppercase(Locale.ROOT)}]")
+                lines.forEach { line ->
+                    val wordCount = line.split(Regex("\\s+")).count { it.isNotBlank() }
+                    val lineStart = wordTimings.getOrNull(wordIndex)?.startTimeMs
+                    if (lineStart != null) {
+                        sb.appendLine("[${formatTimestamp(lineStart)}]$line")
+                    }
+                    wordIndex += wordCount
                 }
-
-                lines.forEachIndexed { idx, line ->
-                    val lineTime = section.startTimeMs + (idx * durationPerLine)
-                    sb.appendLine("[${formatTimestamp(lineTime)}]$line")
+            } else {
+                sb.appendLine("[${formatTimestamp(section.startTimeMs)}][${section.name.uppercase(Locale.ROOT)}]")
+                if (lines.isNotEmpty()) {
+                    val durationPerLine = (section.endTimeMs - section.startTimeMs) / lines.size
+                    lines.forEachIndexed { idx, line ->
+                        val lineTime = section.startTimeMs + (idx * durationPerLine)
+                        sb.appendLine("[${formatTimestamp(lineTime)}]$line")
+                    }
                 }
             }
         }
