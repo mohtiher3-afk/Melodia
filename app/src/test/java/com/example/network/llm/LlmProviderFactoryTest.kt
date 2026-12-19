@@ -62,9 +62,17 @@ class LlmProviderFactoryTest {
     }
 
     @Test
-    fun `unknown provider id falls back to gemini cloud provider`() {
-        val provider = LlmProviderFactory.create("does_not_exist")
-        assertTrue(provider is GeminiLlmProvider)
+    fun `unknown provider id fails instead of silently using a cloud provider`() {
+        // Substituting Gemini cloud for an unknown id would send lyrics
+        // off-device for a provider the user never selected.
+        val error = runCatching {
+            LlmProviderFactory.create("does_not_exist")
+        }.exceptionOrNull()
+        assertTrue("Expected IllegalArgumentException, got $error", error is IllegalArgumentException)
+        assertTrue(
+            "Message should name the unknown id: ${error?.message}",
+            error?.message?.contains("does_not_exist") == true
+        )
     }
 
     @Test

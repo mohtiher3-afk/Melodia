@@ -50,7 +50,7 @@ class HuggingFaceLlmProvider(
         }
 
         override fun isAvailable(): Boolean =
-            baseUrl.isNotBlank() && baseUrl.startsWith("https://", ignoreCase = true)
+            baseUrl.isNotBlank() && baseUrl.startsWith("https://", ignoreCase = true) && !apiKey.isNullOrBlank()
 
         override suspend fun generate(
             prompt: String,

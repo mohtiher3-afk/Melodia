@@ -30,6 +30,28 @@ object IslandController {
     private var autoCollapseJob: Job? = null
     private var endJob: Job? = null
 
+    /**
+     * Title of the track currently playing, remembered independently of the
+     * visible island state. Tasks and playback share one island slot, so a
+     * task must not erase playback (or be erased by it): playback is shown
+     * again when the task's Done/Failed flash ends.
+     */
+    private var playbackTitle: String? = null
+
+    private fun showPlaybackNow(title: String) {
+        _state.value = IslandUiState(
+            state = IslandState.Collapsed,
+            title = title,
+            progress = -1f,
+            status = IslandStatus.Playing
+        )
+    }
+
+    private fun endTaskFlash() {
+        val title = playbackTitle
+        if (title != null) showPlaybackNow(title) else _state.value = IslandUiState()
+    }
+
     private fun cancelJobs() {
         autoCollapseJob?.cancel()
         autoCollapseJob = null
@@ -65,7 +87,7 @@ object IslandController {
         )
         endJob = scope.launch {
             delay(END_MS)
-            _state.value = IslandUiState()
+            endTaskFlash()
         }
     }
 
@@ -80,23 +102,29 @@ object IslandController {
         )
         endJob = scope.launch {
             delay(END_MS)
-            _state.value = IslandUiState()
+            endTaskFlash()
         }
     }
 
-    /** Show playback state: equalizer + track title. */
+    /**
+     * Show playback state: equalizer + track title. While a task owns the
+     * island the title is only remembered; it becomes visible when the task
+     * flash ends instead of cancelling the task display.
+     */
     fun showPlayback(title: String) {
+        playbackTitle = title
+        val status = _state.value.status
+        if (status == IslandStatus.Running || status == IslandStatus.Done || status == IslandStatus.Failed) {
+            return
+        }
         cancelJobs()
-        _state.value = IslandUiState(
-            state = IslandState.Collapsed,
-            title = title,
-            progress = -1f,
-            status = IslandStatus.Playing
-        )
+        showPlaybackNow(title)
     }
 
-    /** Hide playback island. */
+    /** Hide playback island. Never hides a running/finished task. */
     fun hidePlayback() {
+        playbackTitle = null
+        if (_state.value.status != IslandStatus.Playing) return
         cancelJobs()
         _state.value = IslandUiState()
     }
@@ -124,6 +152,7 @@ object IslandController {
 
     fun reset() {
         cancelJobs()
+        playbackTitle = null
         _state.value = IslandUiState()
     }
 

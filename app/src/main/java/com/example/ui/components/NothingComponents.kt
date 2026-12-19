@@ -332,9 +332,14 @@ fun NothingCoverArt(
     imagePath: String? = null,
     testTag: String = "nothing_cover_art"
 ) {
-    val hasValidImage = remember(imagePath) {
-        !imagePath.isNullOrBlank() && File(imagePath).exists()
+    val context = androidx.compose.ui.platform.LocalContext.current
+    // Stored paths are relative to filesDir (legacy absolute paths are repaired).
+    val resolvedImage = remember(imagePath) {
+        imagePath?.takeIf { it.isNotBlank() }
+            ?.let { com.example.domain.AppPaths.resolve(context, it) }
+            ?.takeIf { it.exists() }
     }
+    val hasValidImage = resolvedImage != null
 
     Box(
         modifier = modifier
@@ -346,7 +351,7 @@ fun NothingCoverArt(
     ) {
         if (hasValidImage) {
             AsyncImage(
-                model = File(imagePath!!),
+                model = resolvedImage,
                 contentDescription = "Cover Art: $title",
                 modifier = Modifier.matchParentSize(),
                 contentScale = ContentScale.Crop

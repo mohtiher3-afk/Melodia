@@ -40,4 +40,16 @@ class OpenRouterLlmProviderTest {
         val provider = OpenRouterLlmProvider(baseUrl = "", apiKey = null, model = "m")
         assertFalse(provider.isAvailable())
     }
+
+    @Test
+    fun `https base url without api key is not available`() {
+        // A configured endpoint with no key can only fail at request time;
+        // availability must say so up front.
+        val provider = OpenRouterLlmProvider(
+            baseUrl = "https://openrouter.ai/api/v1",
+            apiKey = null,
+            model = "m"
+        )
+        assertFalse(provider.isAvailable())
+    }
 }

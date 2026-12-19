@@ -122,6 +122,7 @@ class MelodiaViewModel(application: Application) : AndroidViewModel(application)
     private val prefs = application.getSharedPreferences("melodia_prefs", Context.MODE_PRIVATE)
     val audioPlayerManager = AudioPlayerManager.getInstance(application)
     private var autoSaveJob: Job? = null
+    private var sentimentJob: Job? = null
 
     private val _studioState = MutableStateFlow(StudioUiState())
     val studioState: StateFlow<StudioUiState> = _studioState.asStateFlow()
@@ -192,6 +193,46 @@ class MelodiaViewModel(application: Application) : AndroidViewModel(application)
 
     fun setActiveTab(tab: String) {
         _studioState.update { it.copy(activeTab = tab) }
+    }
+
+    /**
+     * State that belongs to the previously open song/draft must never leak into
+     * the next one: a stale [StudioUiState.activeDraftId] makes autosave
+     * overwrite the old draft, and stale karaoke/audio metadata syncs the new
+     * lyrics against the old track. Every path that swaps the current song
+     * (load, restore, import, fresh generation) starts from this cleared copy
+     * and then sets only its own values.
+     */
+    private fun StudioUiState.clearedSongBoundState(): StudioUiState = copy(
+        karaokeLyrics = null,
+        isAutoSaving = false,
+        lastAutoSavedTime = null,
+        activeDraftId = null,
+        sentimentResult = null,
+        isAnalyzingSentiment = false,
+        highlightSentimentColors = false,
+        rhymeResult = null,
+        bpmResult = null,
+        suggestedTags = emptyList(),
+        isImportingAudio = false,
+        isTranscribingAudio = false,
+        isAligningAudio = false,
+        isLocalAudioActive = false,
+        localAudioMetadata = null,
+        exportProgress = ExportProgressState(),
+        lyricsFeedback = null,
+        promptFeedback = null,
+        coverFeedback = null
+    )
+
+    /** Cancels a pending autosave so it cannot write the old song over the new one. */
+    private fun beginSongSwitch() {
+        autoSaveJob?.cancel()
+        autoSaveJob = null
+        // A sentiment result computed for the previous song must not land on
+        // the newly opened one.
+        sentimentJob?.cancel()
+        sentimentJob = null
     }
 
     init {
@@ -327,6 +368,7 @@ class MelodiaViewModel(application: Application) : AndroidViewModel(application)
                         )
                     )
                 }
+                IslandController.fail(s(R.string.island_lyrics_failed))
                 return@launch
             }
             val providerAvailable = try {
@@ -342,6 +384,7 @@ class MelodiaViewModel(application: Application) : AndroidViewModel(application)
                         )
                     )
                 }
+                IslandController.fail(s(R.string.island_lyrics_failed))
                 return@launch
             }
             if (!providerAvailable) {
@@ -355,6 +398,7 @@ class MelodiaViewModel(application: Application) : AndroidViewModel(application)
                         )
                     )
                 }
+                IslandController.fail(s(R.string.island_lyrics_failed))
                 return@launch
             }
             _studioState.update {
@@ -386,8 +430,9 @@ class MelodiaViewModel(application: Application) : AndroidViewModel(application)
                 val completedDraft = draft.copy(coverImagePath = coverPath)
 
                 IslandController.done(s(R.string.island_lyrics_complete))
+                beginSongSwitch()
                 _studioState.update {
-                    it.copy(
+                    it.clearedSongBoundState().copy(
                         isGenerating = false,
                         currentDraft = completedDraft,
                         statusMessage = s(R.string.status_lyrics_drafted, completedDraft.title),
@@ -527,6 +572,7 @@ class MelodiaViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun importLocalAudio(context: Context, uri: Uri) {
+        beginSongSwitch()
         audioPlayerManager.stopAudio()
         viewModelScope.launch {
             _studioState.update {
@@ -565,7 +611,9 @@ class MelodiaViewModel(application: Application) : AndroidViewModel(application)
                     coverSeed = "local_${System.currentTimeMillis()}",
                     coverConcept = draft.coverConcept,
                     coverImagePath = null,
-                    audioUrl = metadata.localFile.absolutePath,
+                    audioUrl = com.example.domain.AppPaths.relativeToFilesDir(
+                        getApplication<Application>().filesDir, metadata.localFile
+                    ),
                     isLocal = true
                 )
                 repository.insertSong(songEntity)
@@ -577,7 +625,7 @@ class MelodiaViewModel(application: Application) : AndroidViewModel(application)
                     else -> s(R.string.status_transcribe_unavailable)
                 }
                 _studioState.update {
-                    it.copy(
+                    it.clearedSongBoundState().copy(
                         isImportingAudio = false,
                         isTranscribingAudio = false,
                         isLocalAudioActive = true,
@@ -827,6 +875,7 @@ class MelodiaViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun loadSongIntoStudio(song: Song) {
+        beginSongSwitch()
         audioPlayerManager.stopAudio()
         val draft = GeneratedSongDraft(
             title = song.title,
@@ -842,7 +891,7 @@ class MelodiaViewModel(application: Application) : AndroidViewModel(application)
         )
 
         _studioState.update {
-            it.copy(
+            it.clearedSongBoundState().copy(
                 selectedGenre = song.genre,
                 selectedMood = song.mood,
                 selectedLanguage = song.language,
@@ -1025,6 +1074,7 @@ class MelodiaViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun restoreDraft(draft: LyricDraft) {
+        beginSongSwitch()
         audioPlayerManager.stopAudio()
         val songDraft = GeneratedSongDraft(
             title = draft.title,
@@ -1042,7 +1092,7 @@ class MelodiaViewModel(application: Application) : AndroidViewModel(application)
         val formattedTime = timeFormat.format(java.util.Date(draft.lastModified))
 
         _studioState.update {
-            it.copy(
+            it.clearedSongBoundState().copy(
                 selectedGenre = draft.genre,
                 selectedMood = draft.mood,
                 selectedLanguage = draft.language,
@@ -1074,7 +1124,8 @@ class MelodiaViewModel(application: Application) : AndroidViewModel(application)
 
     fun analyzeSentiment() {
         val draft = _studioState.value.currentDraft ?: return
-        viewModelScope.launch {
+        sentimentJob?.cancel()
+        sentimentJob = viewModelScope.launch {
             _studioState.update { it.copy(isAnalyzingSentiment = true, statusMessage = s(R.string.status_analyzing_sentiment)) }
             val result = SentimentAnalyzer.analyzeLyrics(draft.lyrics)
             _studioState.update {
