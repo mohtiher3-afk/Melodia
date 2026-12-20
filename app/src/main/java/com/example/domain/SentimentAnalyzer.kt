@@ -1,6 +1,8 @@
 package com.example.domain
 
 import android.util.Log
+import android.content.Context
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.util.Locale
@@ -12,20 +14,31 @@ data class SentimentResult(
     val energyScore: Int,
     val melancholyScore: Int,
     val nostalgiaScore: Int,
-    val summary: String
+    val summary: String,
+    /** True when this came from the keyword heuristic, not a model. */
+    val isEstimate: Boolean = false
 )
 
 object SentimentAnalyzer {
     private const val TAG = "SentimentAnalyzer"
 
-    suspend fun analyzeLyrics(lyrics: String): SentimentResult = withContext(Dispatchers.IO) {
+    suspend fun analyzeLyrics(
+        lyrics: String,
+        providerId: String = com.example.network.llm.LlmProviderFactory.PROVIDER_GEMINI_NANO,
+        context: Context? = null
+    ): SentimentResult = withContext(Dispatchers.IO) {
         if (lyrics.isNotBlank()) {
-            // Nano is unavailable on emulators and unsupported devices — that is an
-            // expected state, so skip silently (info only) instead of error-logging
-            // a stack trace before the heuristic fallback.
-            val provider = com.example.network.llm.LlmProviderFactory.create(
-                com.example.network.llm.LlmProviderFactory.PROVIDER_GEMINI_NANO
-            )
+            // Use the provider the user selected. It may be unavailable
+            // (e.g. Nano on an emulator) — an expected state, so skip
+            // silently before the labelled heuristic estimate.
+            val provider = try {
+                com.example.network.llm.LlmProviderFactory.create(providerId, context)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                null
+            }
+            if (provider != null) {
             if (provider.checkReady()) {
                 try {
                     val prompt = """
@@ -37,8 +50,8 @@ object SentimentAnalyzer {
                         $lyrics
                     """.trimIndent()
 
-                    val candidate = provider.generate(prompt, temperature = 0.3f, maxTokens = 400).text
-                    val json = JSONObject(candidate.trim().removeSurrounding("```json", "```").trim())
+                    val candidate = provider.generate(prompt, temperature = 0.3f, maxTokens = 400, expectJson = true).text
+                    val json = JSONObject(JsonExtractor.extractObject(candidate) ?: throw IllegalStateException("No complete JSON object in model response"))
                     return@withContext SentimentResult(
                         dominantTone = json.optString("dominantTone", "Energetic"),
                         joyScore = json.optInt("joyScore", 35),
@@ -47,12 +60,15 @@ object SentimentAnalyzer {
                         nostalgiaScore = json.optInt("nostalgiaScore", 10),
                         summary = json.optString("summary", "High energy pulse with uplifting lyrical themes.")
                     )
+                } catch (e: CancellationException) {
+                    throw e
                 } catch (e: Exception) {
                     // Handled fallback, not an error state — warn without a stack trace.
-                    Log.w(TAG, "On-device sentiment analysis failed; using heuristic analysis: ${e.message}")
+                    Log.w(TAG, "Sentiment analysis failed; using heuristic estimate: ${e.message}")
                 }
             } else {
-                Log.i(TAG, "On-device sentiment analysis unavailable; using heuristic analysis")
+                Log.i(TAG, "Selected provider unavailable; using heuristic sentiment estimate")
+            }
             }
         }
 
@@ -63,16 +79,28 @@ object SentimentAnalyzer {
         val melancholyWords = listOf("rain", "tear", "alone", "dark", "shadow", "حزن", "دموع", "وحدة", "ظلام")
         val nostalgiaWords = listOf("memory", "past", "old", "time", "dream", "ذكريات", "أمس", "حنين", "حلم")
 
-        val joyCount = joyWords.count { lower.contains(it) }.coerceAtLeast(1)
-        val energyCount = energyWords.count { lower.contains(it) }.coerceAtLeast(2)
-        val melCount = melancholyWords.count { lower.contains(it) }.coerceAtLeast(1)
-        val nosCount = nostalgiaWords.count { lower.contains(it) }.coerceAtLeast(1)
+        // Count occurrences (not just presence), with equal +1 smoothing so
+        // no tone is biased when nothing matches.
+        fun occurrences(words: List<String>): Int =
+            words.sumOf { w -> lower.split(w).size - 1 } + 1
+        val joyCount = occurrences(joyWords)
+        val energyCount = occurrences(energyWords)
+        val melCount = occurrences(melancholyWords)
+        val nosCount = occurrences(nostalgiaWords)
 
         val total = joyCount + energyCount + melCount + nosCount
-        val joyPct = (joyCount * 100) / total
-        val energyPct = (energyCount * 100) / total
-        val melPct = (melCount * 100) / total
-        val nosPct = 100 - (joyPct + energyPct + melPct)
+        var joyPct = (joyCount * 100) / total
+        var energyPct = (energyCount * 100) / total
+        var melPct = (melCount * 100) / total
+        var nosPct = (nosCount * 100) / total
+        // Give the rounding remainder to the largest share so scores sum to 100.
+        val remainder = 100 - (joyPct + energyPct + melPct + nosPct)
+        when (maxOf(joyPct, energyPct, melPct, nosPct)) {
+            joyPct -> joyPct += remainder
+            energyPct -> energyPct += remainder
+            melPct -> melPct += remainder
+            else -> nosPct += remainder
+        }
 
         val dominant = when {
             energyPct >= joyPct && energyPct >= melPct && energyPct >= nosPct -> "High Energy & Drive"
@@ -86,8 +114,9 @@ object SentimentAnalyzer {
             joyScore = joyPct,
             energyScore = energyPct,
             melancholyScore = melPct,
-            nostalgiaScore = nosPct.coerceAtLeast(5),
-            summary = "Detected emotional landscape balances rhythmic intensity with expressive resonance."
+            nostalgiaScore = nosPct,
+            summary = "Estimated from keyword frequency; no model was available.",
+            isEstimate = true
         )
     }
 

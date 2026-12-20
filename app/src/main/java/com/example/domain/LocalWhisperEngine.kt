@@ -195,8 +195,9 @@ object LocalWhisperEngine {
         audioUri: Uri,
         lyrics: String
     ): Result<KaraokeLyrics> = withContext(Dispatchers.Default) {
+        var pcmData = FloatArray(0)
         try {
-            val pcmData = decodeAudioTo16kHzFloatPcm(context, audioUri)
+            pcmData = decodeAudioTo16kHzFloatPcm(context, audioUri)
             if (pcmData.isEmpty()) {
                 return@withContext Result.failure(IllegalArgumentException("No audio data to transcribe"))
             }
@@ -207,7 +208,7 @@ object LocalWhisperEngine {
                 is WhisperResult.Success -> parseWhisperJsonToWordTimings(whisperResult.value, lyrics)
                 is WhisperResult.Failure -> {
                     Log.w(TAG, "Whisper transcription failed, falling back to heuristic", whisperResult.exception)
-                    alignLyricsWithAudioHeuristic(context, audioUri, lyrics)
+                    alignLyricsWithAudioHeuristic(pcmData, lyrics)
                 }
             }
 
@@ -216,8 +217,17 @@ object LocalWhisperEngine {
             throw e
         } catch (e: Exception) {
             Log.e(TAG, "Alignment failed", e)
-            // Ultimate fallback to heuristic
-            val fallbackTimings = alignLyricsWithAudioHeuristic(context, audioUri, lyrics)
+            // Ultimate fallback to heuristic, reusing the decoded PCM when
+            // we have it instead of decoding the whole file a second time.
+            val fallbackTimings = if (pcmData.isNotEmpty()) {
+                alignLyricsWithAudioHeuristic(pcmData, lyrics)
+            } else {
+                alignLyricsWithAudioHeuristic(
+                    runCatching { decodeAudioTo16kHzFloatPcm(context, audioUri) }
+                        .getOrDefault(FloatArray(0)),
+                    lyrics
+                )
+            }
             Result.success(KaraokeLyrics(lyrics = lyrics, wordTimings = fallbackTimings))
         }
     }
@@ -246,14 +256,19 @@ object LocalWhisperEngine {
             }
 
             val bridge = WhisperNativeBridge(context)
-            val initResult = bridge.initModel(modelPath)
-            if (initResult.contains("Failed", ignoreCase = true)) {
-                bridge.shutdown()
-                return@withContext WhisperResult.Failure(IllegalStateException("Failed to initialize Whisper: $initResult"))
+            val jsonResult = try {
+                val initResult = bridge.initModel(modelPath)
+                if (initResult.contains("Failed", ignoreCase = true)) {
+                    return@withContext WhisperResult.Failure(
+                        IllegalStateException("Failed to initialize Whisper: $initResult")
+                    )
+                }
+                bridge.transcribePcm(pcmData)
+            } finally {
+                // Always release the native context, even when init or
+                // transcription throws.
+                runCatching { bridge.shutdown() }
             }
-
-            val jsonResult = bridge.transcribePcm(pcmData)
-            bridge.shutdown()
 
             // Validate the result
             if (!validateWhisperJson(jsonResult)) {
@@ -261,6 +276,8 @@ object LocalWhisperEngine {
             }
 
             WhisperResult.Success(jsonResult)
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             WhisperResult.Failure(e)
         }
@@ -282,7 +299,7 @@ object LocalWhisperEngine {
         try {
             val jsonObj = JSONObject(json)
             val wordsArray = jsonObj.getJSONArray("words")
-            val expectedWords = extractAlignableWords(expectedLyrics).map { it.display.lowercase(Locale.ROOT) }
+            val expectedWords = extractAlignableWords(expectedLyrics).map { it.display }
 
             if (wordsArray.length() == 0) {
                 return alignLyricsWithAudioHeuristicFallback(expectedLyrics)
@@ -326,14 +343,12 @@ object LocalWhisperEngine {
         return alignWordsToSegments(words, segments, durationMs)
     }
 
-    /** Heuristic-only alignment (original implementation) */
+    /** Heuristic-only alignment over already-decoded PCM (no second decode). */
     private suspend fun alignLyricsWithAudioHeuristic(
-        context: Context,
-        audioUri: Uri,
+        pcmData: FloatArray,
         lyrics: String
     ): List<WordTiming> = withContext(Dispatchers.Default) {
         try {
-            val pcmData = decodeAudioTo16kHzFloatPcm(context, audioUri)
             val audioDurationMs = if (pcmData.isNotEmpty()) {
                 ((pcmData.size.toDouble() / TARGET_SAMPLE_RATE.toDouble()) * 1000.0).toLong()
             } else {
@@ -351,6 +366,8 @@ object LocalWhisperEngine {
             }
 
             alignWordsToSegments(words, segments, audioDurationMs)
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             Log.e(TAG, "Heuristic alignment failed", e)
             emptyList()
@@ -380,14 +397,14 @@ object LocalWhisperEngine {
         var expectedIdx = 0
 
         while (expectedIdx < expectedWords.size && tokenIdx < tokens.size) {
-            val expected = expectedWords[expectedIdx]
+            val expected = normalizeArabicText(expectedWords[expectedIdx])
             var bestMatchIdx = -1
             var bestScore = 0.0
 
             // Look ahead up to 5 tokens for the best fuzzy match
             val searchEnd = minOf(tokenIdx + 5, tokens.size)
             for (i in tokenIdx until searchEnd) {
-                val tokenText = tokens[i].text.lowercase(Locale.ROOT).trim()
+                val tokenText = normalizeArabicText(tokens[i].text.trim())
                 if (tokenText.isEmpty()) continue
 
                 val score = similarity(expected, tokenText)

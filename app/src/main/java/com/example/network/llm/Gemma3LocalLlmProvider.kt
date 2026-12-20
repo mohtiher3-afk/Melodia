@@ -4,9 +4,12 @@ import android.content.Context
 import com.example.domain.LocalModelManager
 import com.google.ai.edge.litertlm.Backend
 import com.google.ai.edge.litertlm.Content
+import com.google.ai.edge.litertlm.ConversationConfig
+import com.google.ai.edge.litertlm.SamplerConfig
 import com.google.ai.edge.litertlm.Engine
 import com.google.ai.edge.litertlm.EngineConfig
 import com.google.ai.edge.litertlm.LogSeverity
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.Closeable
@@ -80,7 +83,8 @@ class Gemma3LocalLlmProvider(
         prompt: String,
         systemPrompt: String?,
         temperature: Float,
-        maxTokens: Int
+        maxTokens: Int,
+        expectJson: Boolean
     ): LlmResponse = withContext(Dispatchers.Default) {
         val modelInfo = LocalModelManager.getModel("gemma3_1b")
             ?: throw LlmException("Gemma 3 1B model info not found")
@@ -100,7 +104,15 @@ class Gemma3LocalLlmProvider(
         val engine = obtainEngine(modelPath)
 
         try {
-            engine.createConversation().use { conversation ->
+            val conversationConfig = ConversationConfig(
+                samplerConfig = SamplerConfig(
+                    topK = 40,
+                    topP = 0.95,
+                    temperature = temperature.toDouble().coerceIn(0.0, 2.0)
+                ),
+                maxOutputToken = maxTokens.coerceAtLeast(1)
+            )
+            engine.createConversation(conversationConfig).use { conversation ->
                 val responseBuilder = StringBuilder()
                 val chunkCount = intArrayOf(0)
 
@@ -115,6 +127,8 @@ class Gemma3LocalLlmProvider(
                         responseBuilder.append(chunkText)
                         chunkCount[0]++
                     }
+                } catch (e: CancellationException) {
+                    throw e
                 } catch (e: Exception) {
                     throw LlmException("LiteRT-LM inference failed: ${e.message}", e)
                 }
@@ -132,6 +146,9 @@ class Gemma3LocalLlmProvider(
                     finishReason = "stop"
                 )
             }
+        } catch (e: CancellationException) {
+            // Cancellation is not an engine failure; keep the loaded model.
+            throw e
         } catch (e: Exception) {
             // A failed engine must not be reused — drop the cache so the next
             // call starts from a fresh engine.

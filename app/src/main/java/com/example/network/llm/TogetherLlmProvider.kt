@@ -56,7 +56,8 @@ class TogetherLlmProvider(
         prompt: String,
         systemPrompt: String?,
         temperature: Float,
-        maxTokens: Int
+        maxTokens: Int,
+        expectJson: Boolean
     ): LlmResponse {
         if (!isAvailable()) throw LlmException("Together AI base URL not configured")
 

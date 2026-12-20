@@ -316,7 +316,10 @@ Use [Verse 1], [Chorus], [Bridge] tags to structure the song.</string>
     <string name="status_draft_restored">Restored draft // %1$s</string>
     <string name="status_analyzing_sentiment">Analyzing emotional sentiment…</string>
     <string name="status_sentiment_result">Sentiment: %1$s</string>
+    <string name="status_sentiment_estimate">Sentiment (keyword estimate): %1$s</string>
     <string name="status_preset_saved">Preset saved // %1$s</string>
+    <string name="status_sentiment_failed">Sentiment analysis failed: %1$s</string>
+    <string name="status_preset_failed">Could not save preset: %1$s</string>
     <string name="island_lyrics_generation" translatable="false">Generating Lyrics</string>
 <string name="island_cover_drawing" translatable="false">Drawing Cover Art</string>
 <string name="island_exporting_video" translatable="false">Exporting Lyric Video</string>

@@ -15,7 +15,8 @@ class GeminiLlmProvider : LlmProvider {
         prompt: String,
         systemPrompt: String?,
         temperature: Float,
-        maxTokens: Int
+        maxTokens: Int,
+        expectJson: Boolean
     ): LlmResponse {
         if (!isAvailable()) throw LlmException("Gemini API key not configured")
         val request = GeminiGenerateRequest(
@@ -29,14 +30,38 @@ class GeminiLlmProvider : LlmProvider {
             },
             generationConfig = com.example.network.GeminiGenerationConfig(
                 temperature = temperature,
-                maxOutputTokens = maxTokens.coerceAtLeast(1)
+                maxOutputTokens = maxTokens.coerceAtLeast(1),
+                responseMimeType = if (expectJson) "application/json" else null
             )
         )
         val resp = ApiClient.geminiService.generateContent(BuildConfig.GEMINI_API_KEY, request)
-        if (!resp.isSuccessful) throw LlmException("Gemini HTTP ${resp.code()}")
+        if (!resp.isSuccessful) {
+            val detail = try {
+                resp.errorBody()?.string()?.take(300)?.trim()
+            } catch (e: Exception) {
+                null
+            }
+            throw LlmException("Gemini HTTP ${resp.code()}" + if (detail.isNullOrBlank()) "" else ": $detail")
+        }
         val body = resp.body() ?: throw LlmException("Empty Gemini response")
-        val text = body.candidates?.firstOrNull()?.content?.parts?.firstOrNull()?.text?.trim().orEmpty()
-        if (text.isEmpty()) throw LlmException("Empty content from Gemini")
-        return LlmResponse(text = text, providerId = id, model = "gemini-2.5-flash")
+        val candidate = body.candidates?.firstOrNull()
+        val text = candidate?.content?.parts
+            ?.mapNotNull { it.text }
+            ?.joinToString("")
+            ?.trim()
+            .orEmpty()
+        if (text.isEmpty()) {
+            val reason = candidate?.finishReason ?: body.promptFeedback?.blockReason
+            throw LlmException(
+                if (reason.isNullOrBlank()) "Empty content from Gemini"
+                else "Gemini returned no content ($reason)"
+            )
+        }
+        return LlmResponse(
+            text = text,
+            providerId = id,
+            model = "gemini-2.5-flash",
+            finishReason = candidate?.finishReason
+        )
     }
 }

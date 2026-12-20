@@ -11,6 +11,7 @@ import com.example.network.GeminiInlineData
 import com.example.network.GeminiPart
 import com.example.network.GeneratedSongDraft
 import com.example.network.LyricSection
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.util.Locale
@@ -45,7 +46,7 @@ object MusicEngine {
                     "You generate radio-ready song titles, precise Melodia prompt tags, " +
                     "and poetic, rhyming lyrics structured with [Intro], [Verse 1], [Chorus], [Verse 2], [Bridge], [Chorus], [Outro]. " +
                     "Always respond in valid JSON with keys: title, promptText, tags (array of strings), lyrics, coverConcept."
-            val response = provider.generate(promptText, systemPrompt, 0.8f, 2048)
+            val response = provider.generate(promptText, systemPrompt, 0.8f, 4096, expectJson = true)
             if (response.text.isNotBlank()) {
                 return@withContext parseGeminiJson(response.text, genre, mood, language)
             }
@@ -85,6 +86,8 @@ object MusicEngine {
             } else {
                 fallbackReason = "The selected provider is not available on this device."
             }
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             Log.w(TAG, "LLM provider '$providerId' prompt polishing failed: ${e.message}")
             fallbackReason = "The selected provider could not complete the request."
@@ -110,10 +113,13 @@ object MusicEngine {
                     .text.split(",").map { it.trim().lowercase(Locale.ROOT) }.filter { it.isNotBlank() }
                 if (tags.isNotEmpty()) return@withContext tags
             }
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             Log.w(TAG, "LLM provider '$providerId' tag suggestions failed: ${e.message}")
         }
-        listOf("melodic", "electronic", "studio-quality")
+        // No fabricated tags: empty means "no suggestions available".
+        emptyList()
     }
 
     private fun buildGeminiPrompt(
@@ -180,10 +186,13 @@ object MusicEngine {
                     .text.trim().lineSequence().firstOrNull { it.isNotBlank() }
                 if (!line.isNullOrBlank()) return@withContext line
             }
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             Log.w(TAG, "LLM provider '$providerId' next-line failed: ${e.message}")
         }
-        if (language.contains("Arabic", true)) "ونجم الليل يسبق الأماني في سمانا" else "And every rhythm takes us higher than before"
+        // No canned line: empty means generation was unavailable.
+        ""
     }
 
     fun parseLyricsIntoSections(lyrics: String): List<LyricSection> {
@@ -209,8 +218,15 @@ object MusicEngine {
                 }
                 currentSection = LyricSection(name = trimmed.removeSurrounding("[", "]"), text = "")
                 currentText = StringBuilder()
-            } else if (currentSection != null) {
-                currentText.append(line).append("\n")
+            } else {
+                if (currentSection == null && trimmed.isNotBlank()) {
+                    // Lyrics before the first [Section] tag are real lyrics;
+                    // keep them instead of dropping them silently.
+                    currentSection = LyricSection(name = "Lyrics", text = "")
+                }
+                if (currentSection != null) {
+                    currentText.append(line).append("\n")
+                }
             }
         }
         if (currentSection != null) {
@@ -233,8 +249,11 @@ object MusicEngine {
         language: String
     ): GeneratedSongDraft? {
         return try {
-            val cleaned = jsonString.trim().removePrefix("```json").removePrefix("```").removeSuffix("```").trim()
-            val obj = JSONObject(cleaned)
+            val extracted = JsonExtractor.extractObject(jsonString)
+                ?: throw IllegalStateException(
+                    "Model response did not contain a complete JSON object (it may have been truncated)"
+                )
+            val obj = JSONObject(extracted)
             val title = obj.optString("title", "Untitled Wave")
             val promptText = obj.optString("promptText", "$genre $mood melody")
             val tagsArray = obj.optJSONArray("tags")
@@ -265,9 +284,11 @@ object MusicEngine {
                 sections = sections,
                 coverConcept = coverConcept
             )
+        } catch (e: IllegalStateException) {
+            throw e
         } catch (e: Exception) {
             Log.w(TAG, "Failed to parse JSON response from Gemini", e)
-            null
+            throw IllegalStateException("Could not parse the model response as JSON: ${e.message}", e)
         }
     }
 
@@ -339,9 +360,16 @@ object MusicEngine {
                             }
                         }
                     } else {
-                        Log.w(TAG, "Gemini audio transcription API call failed: ${response.code()} ${response.message()}")
+                        val errorBody = try {
+                            response.errorBody()?.string()?.take(300)
+                        } catch (e: Exception) {
+                            null
+                        }
+                        Log.w(TAG, "Gemini audio transcription API call failed: ${response.code()} ${response.message()} $errorBody")
                     }
                 }
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 Log.w(TAG, "Gemini audio transcription failed", e)
             }

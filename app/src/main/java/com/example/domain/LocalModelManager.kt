@@ -47,6 +47,8 @@ class LocalModelManager(private val appContext: Context) {
             val downloadUrl: String,
             val expectedSizeBytes: Long,
             val localPath: String, // relative to filesDir
+            /** SHA-256 of the exact file at [downloadUrl]; verified before use. */
+            val sha256: String,
             val version: String = "1.0"
         )
 
@@ -60,24 +62,27 @@ class LocalModelManager(private val appContext: Context) {
                 name = "Gemma 3 1B",
                 description = "Google's lightweight LLM for on-device text generation (1B params, ~500MB). Runs via LiteRT-LM.",
                 downloadUrl = "https://huggingface.co/aoiandroid/Gemma3-1B-IT-litert-lm/resolve/main/gemma3-1b-it-int4.litertlm",
-                expectedSizeBytes = 600_000_000L, // ~584 MB
-                localPath = "models/gemma-3-1b-it-int4.litertlm"
+                expectedSizeBytes = 584_417_280L,
+                localPath = "models/gemma-3-1b-it-int4.litertlm",
+                sha256 = "1325ae366d31950f137c9c357b9fa89448b176d76998180c08ceaca78bba98be"
             ),
             ModelInfo(
                 id = "whisper_tiny",
                 name = "Whisper Tiny",
                 description = "OpenAI's tiny speech-to-text model (~75MB). Fast, good for short audio. MIT license.",
                 downloadUrl = "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-tiny.bin",
-                expectedSizeBytes = 75_000_000L,
-                localPath = "models/whisper/ggml-tiny.bin"
+                expectedSizeBytes = 77_691_713L,
+                localPath = "models/whisper/ggml-tiny.bin",
+                sha256 = "be07e048e1e599ad46341c8d2a135645097a538221678b7acdd1b1919c6e1b21"
             ),
             ModelInfo(
                 id = "whisper_base",
                 name = "Whisper Base",
                 description = "OpenAI's base speech-to-text model (~142MB). Better accuracy, still fast. MIT license.",
                 downloadUrl = "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-base.bin",
-                expectedSizeBytes = 142_000_000L,
-                localPath = "models/whisper/ggml-base.bin"
+                expectedSizeBytes = 147_951_465L,
+                localPath = "models/whisper/ggml-base.bin",
+                sha256 = "60ed5bc3dd14eea856493d334349b405782ddcaf0028d4b5df4088345fba2efe"
             )
         )
 
@@ -120,7 +125,9 @@ class LocalModelManager(private val appContext: Context) {
     /** Check if model file exists and has expected size */
     fun isModelDownloaded(model: ModelInfo): Boolean {
         val file = File(appContext.filesDir, model.localPath)
-        return file.exists() && file.length() >= model.expectedSizeBytes * 9 / 10 // allow 10% tolerance
+        // Exact size: the checksum verified at download time pins the file,
+        // so any other size means truncation or corruption.
+        return file.exists() && file.length() == model.expectedSizeBytes
     }
 
     /** Absolute path of the in-progress partial download for a model. */
@@ -132,7 +139,7 @@ class LocalModelManager(private val appContext: Context) {
     /** Get absolute path to downloaded model file */
     fun getModelPath(model: ModelInfo): String? {
         val file = File(appContext.filesDir, model.localPath)
-        return if (file.exists()) file.absolutePath else null
+        return if (isModelDownloaded(model)) file.absolutePath else null
     }
 
     /** Per-model cancellation flags; checked inside the transfer loop. */
@@ -140,6 +147,9 @@ class LocalModelManager(private val appContext: Context) {
 
     private fun cancelFlag(modelId: String) =
         cancelFlags.getOrPut(modelId) { java.util.concurrent.atomic.AtomicBoolean(false) }
+
+    /** Models with a download currently running; guards the shared .part file. */
+    private val activeDownloads = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
 
     /**
      * Download a model with progress updates, real cancellation and resume.
@@ -150,7 +160,18 @@ class LocalModelManager(private val appContext: Context) {
      * continues from the stored bytes (falling back to a full restart when the
      * server ignores the range).
      */
-    suspend fun downloadModel(model: ModelInfo, onProgress: ((Float, Long, Long) -> Unit)? = null): Result<String> = withContext(Dispatchers.IO) {
+    suspend fun downloadModel(model: ModelInfo, onProgress: ((Float, Long, Long) -> Unit)? = null): Result<String> {
+        if (!activeDownloads.add(model.id)) {
+            return Result.failure(IllegalStateException("Download already in progress for ${model.id}"))
+        }
+        try {
+            return downloadModelInternal(model, onProgress)
+        } finally {
+            activeDownloads.remove(model.id)
+        }
+    }
+
+    private suspend fun downloadModelInternal(model: ModelInfo, onProgress: ((Float, Long, Long) -> Unit)? = null): Result<String> = withContext(Dispatchers.IO) {
         val state = _downloadStates[model.id] ?: MediatorLiveData<DownloadState>(DownloadState.Idle(false)).also { _downloadStates[model.id] = it }
         val finalFile = File(appContext.filesDir, model.localPath)
         finalFile.parentFile?.mkdirs()
@@ -178,7 +199,11 @@ class LocalModelManager(private val appContext: Context) {
                 return@withContext result
             }
             lastError = result.exceptionOrNull() as? Exception
-            if (attempt < maxAttempts && !flag.get()) {
+            if (flag.get()) {
+                // User paused: do not burn the remaining attempts reconnecting.
+                return@withContext result
+            }
+            if (attempt < maxAttempts) {
                 val delayMs = 1000L * (1 shl (attempt - 1)) // 1s, 2s, 4s
                 Log.w(TAG, "Download attempt $attempt failed for ${model.id}; retrying in ${delayMs}ms", lastError)
                 state.postValue(DownloadState.Idle(isModelDownloaded(model)))
@@ -215,6 +240,7 @@ class LocalModelManager(private val appContext: Context) {
 
         state.postValue(DownloadState.Downloading(0f, startOffset, model.expectedSizeBytes))
 
+        var downloadedBytes = startOffset
         var connection: HttpURLConnection? = null
         var inputStream: InputStream? = null
         var outputStream: FileOutputStream? = null
@@ -231,6 +257,12 @@ class LocalModelManager(private val appContext: Context) {
             }
 
             val statusCode = connection.responseCode
+            if (statusCode != 200 && statusCode != 206) {
+                // Never stream an error page into the .part file.
+                val error = "Download failed: HTTP $statusCode"
+                state.postValue(DownloadState.Failed(error))
+                return@withContext Result.failure(IllegalStateException(error))
+            }
             val resumed = fileIsPartial && statusCode == 206
             if (fileIsPartial && !resumed) {
                 // Server ignored the Range header; discard the partial data.
@@ -249,6 +281,7 @@ class LocalModelManager(private val appContext: Context) {
 
             val buffer = ByteArray(8192)
             var downloaded = startOffset
+            downloadedBytes = downloaded
             var lastUpdate = 0L
 
             while (true) {
@@ -265,6 +298,7 @@ class LocalModelManager(private val appContext: Context) {
                 if (read == -1) break
                 outputStream.write(buffer, 0, read)
                 downloaded += read
+                downloadedBytes = downloaded
 
                 // Throttle progress updates to ~10/sec
                 val now = System.currentTimeMillis()
@@ -277,9 +311,12 @@ class LocalModelManager(private val appContext: Context) {
             }
 
             outputStream.flush()
-
-            // Verify download before promoting the partial file to the final path
-            if (partFile.exists() && partFile.length() >= model.expectedSizeBytes * 9 / 10) {
+            runCatching { outputStream.close() }
+            // Verify exact size and SHA-256 before promoting the partial
+            // file; a corrupt or substituted model must never be loaded.
+            if (partFile.exists() && partFile.length() == model.expectedSizeBytes &&
+                sha256Of(partFile) == model.sha256
+            ) {
                 if (finalFile.exists()) finalFile.delete()
                 if (!partFile.renameTo(finalFile)) {
                     val error = "Could not finalize downloaded file"
@@ -291,13 +328,13 @@ class LocalModelManager(private val appContext: Context) {
                 Result.success(finalFile.absolutePath)
             } else {
                 partFile.delete()
-                val error = "Downloaded file size mismatch"
+                val error = "Downloaded file failed size/checksum verification"
                 state.postValue(DownloadState.Failed(error))
                 Result.failure(IllegalStateException(error))
             }
         } catch (e: kotlinx.coroutines.CancellationException) {
             // Coroutine scope cancelled: keep partial data for a later resume.
-            state.postValue(DownloadState.Paused(startOffset + 0L, model.expectedSizeBytes))
+            state.postValue(DownloadState.Paused(downloadedBytes, model.expectedSizeBytes))
             throw e
         } catch (e: Exception) {
             val error = "Download failed: ${e.message}"
@@ -340,24 +377,25 @@ class LocalModelManager(private val appContext: Context) {
         }
     }
 
-    /** Verify a downloaded model against an optional SHA-256 checksum */
-    fun verifyModel(model: ModelInfo, expectedSha256: String? = null): Boolean {
-        val file = File(appContext.filesDir, model.localPath)
-        if (!file.exists()) return false
-        if (expectedSha256 == null) return isModelDownloaded(model)
-        return try {
-            val digest = MessageDigest.getInstance("SHA-256")
-            file.inputStream().use { input ->
-                val buf = ByteArray(8192)
-                var n: Int
-                while (input.read(buf).also { n = it } > 0) {
-                    digest.update(buf, 0, n)
-                }
+    private fun sha256Of(file: File): String? = try {
+        val digest = MessageDigest.getInstance("SHA-256")
+        file.inputStream().use { input ->
+            val buf = ByteArray(8192)
+            var n: Int
+            while (input.read(buf).also { n = it } > 0) {
+                digest.update(buf, 0, n)
             }
-            digest.digest().joinToString("") { "%02x".format(it) } == expectedSha256
-        } catch (e: Exception) {
-            Log.w(TAG, "Checksum verification failed for ${model.id}", e)
-            false
         }
+        digest.digest().joinToString("") { "%02x".format(it) }
+    } catch (e: Exception) {
+        Log.w(TAG, "Checksum computation failed for ${file.name}", e)
+        null
+    }
+
+    /** Verify a downloaded model against its pinned SHA-256 checksum. */
+    fun verifyModel(model: ModelInfo): Boolean {
+        val file = File(appContext.filesDir, model.localPath)
+        if (!isModelDownloaded(model)) return false
+        return sha256Of(file) == model.sha256
     }
 }

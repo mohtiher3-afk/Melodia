@@ -59,7 +59,7 @@ class LocalModelManagerTest {
         val model = LocalModelManager.getModel("whisper_tiny")!!
         val file = File(context.filesDir, model.localPath)
         file.parentFile?.mkdirs()
-        // Write 10% of the expected size - below the 90% verification threshold.
+        // Write 10% of the expected size - not the exact pinned size.
         file.writeBytes(ByteArray((model.expectedSizeBytes / 10).toInt().coerceAtLeast(1)))
         try {
             assertFalse(manager.isModelDownloaded(model))
@@ -74,12 +74,11 @@ class LocalModelManagerTest {
         val model = LocalModelManager.getModel("whisper_tiny")!!
         val file = File(context.filesDir, model.localPath)
         file.parentFile?.mkdirs()
-        file.writeBytes(ByteArray(1024)) // tiny real file; size check uses the 90% rule
+        file.writeBytes(ByteArray(1024)) // tiny real file, not the pinned size
         try {
-            // 1024 bytes is far below the threshold, so this must be false...
             assertFalse(manager.isModelDownloaded(model))
-            // ...while getModelPath still resolves the existing file location.
-            assertNotNull(manager.getModelPath(model))
+            // A wrong-size file must not be handed to the engine as a model.
+            org.junit.Assert.assertNull(manager.getModelPath(model))
         } finally {
             file.delete()
         }

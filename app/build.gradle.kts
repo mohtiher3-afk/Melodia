@@ -74,7 +74,10 @@ android {
   }
   ndkVersion = "26.1.10909125"
   testOptions {
-    unitTests { isIncludeAndroidResources = true }
+    unitTests {
+      isIncludeAndroidResources = true
+      isReturnDefaultValues = true
+    }
     animationsDisabled = true
   }
   // Room schema history for migration tests (see app/schemas/).

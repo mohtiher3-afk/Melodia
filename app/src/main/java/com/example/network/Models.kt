@@ -86,12 +86,19 @@ data class GeminiGenerationConfig(
 
 @JsonClass(generateAdapter = true)
 data class GeminiGenerateResponse(
-    @Json(name = "candidates") val candidates: List<GeminiCandidate>? = null
+    @Json(name = "candidates") val candidates: List<GeminiCandidate>? = null,
+    @Json(name = "promptFeedback") val promptFeedback: GeminiPromptFeedback? = null
 )
 
 @JsonClass(generateAdapter = true)
 data class GeminiCandidate(
-    @Json(name = "content") val content: GeminiContent? = null
+    @Json(name = "content") val content: GeminiContent? = null,
+    @Json(name = "finishReason") val finishReason: String? = null
+)
+
+@JsonClass(generateAdapter = true)
+data class GeminiPromptFeedback(
+    @Json(name = "blockReason") val blockReason: String? = null
 )
 
 // Internal domain result after AI synthesis

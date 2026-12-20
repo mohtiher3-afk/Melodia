@@ -51,6 +51,7 @@ fun LyricsScreen(
     modifier: Modifier = Modifier
 ) {
     val state by viewModel.studioState.collectAsStateWithLifecycle()
+    val llmProviderId by viewModel.llmProviderId.collectAsStateWithLifecycle()
     val externalLyrics = state.currentDraft?.lyrics ?: ""
 
     // The editor keeps its own text so typing never round-trips through the
@@ -238,6 +239,7 @@ fun LyricsScreen(
     if (showRhymeDialog) {
         RhymeDialog(
             query = rhymeQuery,
+            providerId = llmProviderId,
             onInsert = { word -> insertWord(word) },
             onDismiss = { showRhymeDialog = false }
         )

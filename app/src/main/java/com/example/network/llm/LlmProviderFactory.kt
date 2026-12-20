@@ -24,10 +24,32 @@ object LlmProviderFactory {
      * Creates the appropriate LlmProvider based on the given id.
      * Cloud providers are optional. Gemini Nano runs locally when supported by AICore.
      */
+    /**
+     * The Gemma provider owns a ~600 MB native engine. It is cached here so
+     * the engine is loaded once and reused; creating a provider per call
+     * (the old behavior) reloaded the model on every generation and leaked
+     * the previous engine. Call [closeGemma] when the user switches away
+     * from Gemma or deletes its model.
+     */
+    @Volatile
+    private var cachedGemma: Gemma3LocalLlmProvider? = null
+
+    fun closeGemma() {
+        synchronized(this) {
+            cachedGemma?.close()
+            cachedGemma = null
+        }
+    }
+
     fun create(id: String, context: android.content.Context? = null): LlmProvider = when (id) {
         PROVIDER_GEMINI -> GeminiLlmProvider()
         PROVIDER_GEMINI_NANO -> GeminiNanoLlmProvider()
-        PROVIDER_GEMMA3_LOCAL -> Gemma3LocalLlmProvider(context ?: throw IllegalStateException("Context required for Gemma3LocalLlmProvider"))
+        PROVIDER_GEMMA3_LOCAL -> synchronized(this) {
+            cachedGemma ?: Gemma3LocalLlmProvider(
+                (context ?: throw IllegalStateException("Context required for Gemma3LocalLlmProvider"))
+                    .applicationContext
+            ).also { cachedGemma = it }
+        }
         // Each cloud provider has its own endpoint/key/model settings. They used
         // to share one FREELLM_* triple, so selecting one provider could send
         // its model name to another provider's endpoint with the wrong key.
