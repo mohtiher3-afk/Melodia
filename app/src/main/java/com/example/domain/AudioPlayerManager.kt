@@ -173,11 +173,18 @@ class AudioPlayerManager private constructor(private val context: Context) {
                         .build()
                 )
                 val uri = android.net.Uri.parse(url)
-                if (uri.scheme == "file" || url.startsWith("/")) {
-                    val filePath = uri.path ?: url.removePrefix("file://")
-                    setDataSource(filePath)
-                } else {
+                if (uri.scheme == "http" || uri.scheme == "https" || uri.scheme == "content") {
                     setDataSource(context, uri)
+                } else {
+                    // Local file: stored paths are relative to filesDir, and
+                    // legacy absolute paths may point at another device's
+                    // profile, so resolve before handing to MediaPlayer.
+                    val rawPath = if (uri.scheme == "file") {
+                        uri.path ?: url.removePrefix("file://")
+                    } else {
+                        url
+                    }
+                    setDataSource(AppPaths.resolvePath(context, rawPath))
                 }
                 prepareAsync()
                 setOnPreparedListener { mp ->

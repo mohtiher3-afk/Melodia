@@ -95,7 +95,11 @@ fun SettingsScreen(
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
     val isGeminiConfigured = BuildConfig.GEMINI_API_KEY.isNotBlank() && BuildConfig.GEMINI_API_KEY != "MY_GEMINI_API_KEY"
-    val isFreeLlmConfigured = BuildConfig.FREELLM_BASE_URL.isNotBlank()
+    // OpenRouter has its own settings now; the legacy FREELLM_* triple is
+    // still honoured as its fallback, so either one counts as configured.
+    val isFreeLlmConfigured =
+        (BuildConfig.OPENROUTER_API_KEY.isNotBlank() && !BuildConfig.OPENROUTER_API_KEY.startsWith("MY_")) ||
+            (BuildConfig.FREELLM_API_KEY.isNotBlank() && !BuildConfig.FREELLM_API_KEY.startsWith("MY_"))
 
     Column(
         modifier = modifier

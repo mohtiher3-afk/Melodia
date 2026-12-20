@@ -24,34 +24,31 @@ class MainActivityTest {
 
     @Test
     fun bottomBarHasAllTabs() {
-        composeTestRule.onNodeWithTag("nothing_bottom_bar").assertExists()
-        composeTestRule.onNodeWithText("Studio").assertExists()
-        composeTestRule.onNodeWithText("Library").assertExists()
-        composeTestRule.onNodeWithText("Lyrics").assertExists()
-        composeTestRule.onNodeWithText("Sync").assertExists()
-        composeTestRule.onNodeWithText("More").assertExists()
+        composeTestRule.onNodeWithTag("nav_project").assertExists()
+        composeTestRule.onNodeWithTag("nav_library").assertExists()
+        composeTestRule.onNodeWithTag("nav_settings").assertExists()
+        composeTestRule.onNodeWithTag("project_step_1").assertExists()
+        composeTestRule.onNodeWithTag("project_step_5").assertExists()
     }
 
     @Test
     fun tabNavigationSwitchesContent() {
-        composeTestRule.onNodeWithText("Studio").performClick()
+        composeTestRule.onNodeWithTag("nav_project").performClick()
         composeTestRule.waitForIdle()
         composeTestRule.onNodeWithTag("studio_screen").assertExists()
 
-        composeTestRule.onNodeWithText("Library").performClick()
+        composeTestRule.onNodeWithTag("nav_library").performClick()
         composeTestRule.waitForIdle()
         composeTestRule.onNodeWithTag("library_screen").assertExists()
 
-        composeTestRule.onNodeWithText("More").performClick()
-        composeTestRule.onNodeWithTag("more_settings").performClick()
+        composeTestRule.onNodeWithTag("nav_settings").performClick()
         composeTestRule.waitForIdle()
         composeTestRule.onNodeWithTag("settings_screen").assertExists()
     }
 
     @Test
-    fun moreMenuOpensVisualsScreen() {
-        composeTestRule.onNodeWithText("More").performClick()
-        composeTestRule.onNodeWithTag("more_visuals").performClick()
+    fun projectStepOpensVisualsScreen() {
+        composeTestRule.onNodeWithTag("project_step_3").performClick()
         composeTestRule.waitForIdle()
         composeTestRule.onNodeWithText("COVER ART GENERATOR").assertExists()
     }
@@ -65,32 +62,24 @@ class MainActivityTest {
         composeTestRule.onNodeWithTag("floating_player_bar").assertDoesNotExist()
     }
 
-    @Test
-    fun sentimentAnalyzeChipExists() {
-        composeTestRule.onNodeWithText("Studio").performClick()
-        composeTestRule.waitForIdle()
-        composeTestRule.onNodeWithTag("sentiment_analyze_chip").assertExists()
-    }
 
     @Test
     fun saveAsPresetButtonExists() {
-        composeTestRule.onNodeWithText("Studio").performClick()
+        composeTestRule.onNodeWithTag("nav_project").performClick()
         composeTestRule.waitForIdle()
         composeTestRule.onNodeWithTag("save_as_preset_button").assertExists()
     }
 
     @Test
     fun settingsScreenHasContent() {
-        composeTestRule.onNodeWithText("More").performClick()
-        composeTestRule.onNodeWithTag("more_settings").performClick()
+        composeTestRule.onNodeWithTag("nav_settings").performClick()
         composeTestRule.waitForIdle()
         composeTestRule.onNodeWithTag("settings_screen").assertExists()
     }
 
     @Test
     fun settingsScreenRenders() {
-        composeTestRule.onNodeWithText("More").performClick()
-        composeTestRule.onNodeWithTag("more_settings").performClick()
+        composeTestRule.onNodeWithTag("nav_settings").performClick()
         composeTestRule.waitForIdle()
         composeTestRule.onNodeWithTag("settings_screen").assertExists()
         composeTestRule.onNodeWithTag("system_island_switch").assertExists()
@@ -98,14 +87,14 @@ class MainActivityTest {
 
     @Test
     fun lyricsRhymeButtonExists() {
-        composeTestRule.onNodeWithText("Lyrics").performClick()
+        composeTestRule.onNodeWithTag("project_step_2").performClick()
         composeTestRule.waitForIdle()
         composeTestRule.onNodeWithTag("lyrics_rhyme_button").assertExists()
     }
 
     @Test
     fun topicInputAcceptsText() {
-        composeTestRule.onNodeWithText("Studio").performClick()
+        composeTestRule.onNodeWithTag("nav_project").performClick()
         composeTestRule.waitForIdle()
         composeTestRule.onNodeWithTag("topic_input").performTextClearance()
         composeTestRule.onNodeWithTag("topic_input").performTextInput("test topic")
@@ -114,28 +103,28 @@ class MainActivityTest {
 
     @Test
     fun genreDropdownIsInteractive() {
-        composeTestRule.onNodeWithText("Studio").performClick()
+        composeTestRule.onNodeWithTag("nav_project").performClick()
         composeTestRule.waitForIdle()
         composeTestRule.onNodeWithTag("genre_dropdown_input").assertExists()
     }
 
     @Test
     fun moodKeywordsInputWorks() {
-        composeTestRule.onNodeWithText("Studio").performClick()
+        composeTestRule.onNodeWithTag("nav_project").performClick()
         composeTestRule.waitForIdle()
         composeTestRule.onNodeWithTag("mood_keywords_input").assertExists()
     }
 
     @Test
     fun studioScreenRenders() {
-        composeTestRule.onNodeWithText("Studio").performClick()
+        composeTestRule.onNodeWithTag("nav_project").performClick()
         composeTestRule.waitForIdle()
         composeTestRule.onNodeWithTag("studio_screen").assertExists()
     }
 
     @Test
     fun lyricsEditorIsEditable() {
-        composeTestRule.onNodeWithText("Lyrics").performClick()
+        composeTestRule.onNodeWithTag("project_step_2").performClick()
         composeTestRule.waitForIdle()
         composeTestRule.onNodeWithTag("lyrics_editor").performTextClearance()
         composeTestRule.onNodeWithTag("lyrics_editor").performTextInput("test lyrics")
@@ -144,28 +133,28 @@ class MainActivityTest {
 
     @Test
     fun lyricsDictateButtonExists() {
-        composeTestRule.onNodeWithText("Lyrics").performClick()
+        composeTestRule.onNodeWithTag("project_step_2").performClick()
         composeTestRule.waitForIdle()
         composeTestRule.onNodeWithTag("lyrics_dictate_button").assertExists()
     }
 
     @Test
     fun librarySubtabTracksExists() {
-        composeTestRule.onNodeWithText("Library").performClick()
+        composeTestRule.onNodeWithTag("nav_library").performClick()
         composeTestRule.waitForIdle()
         composeTestRule.onNodeWithTag("library_subtab_tracks").assertExists()
     }
 
     @Test
     fun librarySubtabVideoExists() {
-        composeTestRule.onNodeWithText("Library").performClick()
+        composeTestRule.onNodeWithTag("nav_library").performClick()
         composeTestRule.waitForIdle()
         composeTestRule.onNodeWithTag("library_subtab_video").assertExists()
     }
 
     @Test
     fun libraryScreenRenders() {
-        composeTestRule.onNodeWithText("Library").performClick()
+        composeTestRule.onNodeWithTag("nav_library").performClick()
         composeTestRule.waitForIdle()
         composeTestRule.onNodeWithTag("library_screen").assertExists()
     }

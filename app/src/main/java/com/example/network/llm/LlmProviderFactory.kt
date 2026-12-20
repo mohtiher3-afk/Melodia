@@ -28,22 +28,48 @@ object LlmProviderFactory {
         PROVIDER_GEMINI -> GeminiLlmProvider()
         PROVIDER_GEMINI_NANO -> GeminiNanoLlmProvider()
         PROVIDER_GEMMA3_LOCAL -> Gemma3LocalLlmProvider(context ?: throw IllegalStateException("Context required for Gemma3LocalLlmProvider"))
-        PROVIDER_OPENROUTER -> OpenRouterLlmProvider(
-            baseUrl = safe(BuildConfig.FREELLM_BASE_URL),
-            apiKey = safeOrNull(BuildConfig.FREELLM_API_KEY),
-            model = safeOrDefault(BuildConfig.FREELLM_MODEL, "anthropic/claude-3-haiku")
-        )
+        // Each cloud provider has its own endpoint/key/model settings. They used
+        // to share one FREELLM_* triple, so selecting one provider could send
+        // its model name to another provider's endpoint with the wrong key.
+        // The legacy FREELLM_* values remain a fallback for OpenRouter only,
+        // which is the tile existing installs were configured through.
+        PROVIDER_OPENROUTER -> {
+            // Use one coherent triple: the OpenRouter settings when its key is
+            // configured, otherwise the legacy FREELLM settings existing
+            // installs were set up with. Mixing endpoint from one with the
+            // key/model from the other would break working setups.
+            val openRouterKey = safeOrNull(BuildConfig.OPENROUTER_API_KEY)
+            if (openRouterKey != null) {
+                OpenRouterLlmProvider(
+                    baseUrl = safeOrDefault(BuildConfig.OPENROUTER_BASE_URL, "https://openrouter.ai/api/v1"),
+                    apiKey = openRouterKey,
+                    model = safeOrDefault(BuildConfig.OPENROUTER_MODEL, "anthropic/claude-3-haiku")
+                )
+            } else {
+                OpenRouterLlmProvider(
+                    baseUrl = safe(BuildConfig.FREELLM_BASE_URL),
+                    apiKey = safeOrNull(BuildConfig.FREELLM_API_KEY),
+                    model = safeOrDefault(BuildConfig.FREELLM_MODEL, "anthropic/claude-3-haiku")
+                )
+            }
+        }
         PROVIDER_HUGGINGFACE -> HuggingFaceLlmProvider(
-            baseUrl = safe(BuildConfig.FREELLM_BASE_URL),
-            apiKey = safeOrNull(BuildConfig.FREELLM_API_KEY),
-            model = safeOrDefault(BuildConfig.FREELLM_MODEL, "meta-llama/Llama-3.2-1B-Instruct")
+            baseUrl = safe(BuildConfig.HUGGINGFACE_BASE_URL),
+            apiKey = safeOrNull(BuildConfig.HUGGINGFACE_API_KEY),
+            model = safeOrDefault(BuildConfig.HUGGINGFACE_MODEL, "meta-llama/Llama-3.2-1B-Instruct")
         )
         PROVIDER_TOGETHER -> TogetherLlmProvider(
-            baseUrl = safe(BuildConfig.FREELLM_BASE_URL),
-            apiKey = safeOrNull(BuildConfig.FREELLM_API_KEY),
-            model = safeOrDefault(BuildConfig.FREELLM_MODEL, "meta-llama/Llama-3.3-70B-Instruct-Turbo")
+            baseUrl = safe(BuildConfig.TOGETHER_BASE_URL),
+            apiKey = safeOrNull(BuildConfig.TOGETHER_API_KEY),
+            model = safeOrDefault(BuildConfig.TOGETHER_MODEL, "meta-llama/Llama-3.3-70B-Instruct-Turbo")
         )
-        else -> GeminiLlmProvider()
+        // Never silently substitute a cloud provider for an unknown id: that
+        // would send lyrics off-device (and possibly bill the user) for a
+        // provider they never selected. Fail loudly so the caller can surface
+        // a "select a provider in Settings" error instead.
+        else -> throw IllegalArgumentException(
+            "Unknown LLM provider id: '$id'. Select a provider in Settings."
+        )
     }
 
     /** Only the local backend is free of per-request API charges. */

@@ -177,7 +177,8 @@ object LyricVideoExporter {
 
             // Prepare cover background bitmap
             val coverBitmap: Bitmap? = coverImagePath?.let { path ->
-                if (File(path).exists()) BitmapFactory.decodeFile(path) else null
+                val coverFile = AppPaths.resolve(context, path)
+                if (coverFile.exists()) BitmapFactory.decodeFile(coverFile.absolutePath) else null
             }
 
             // Calculate total video duration in milliseconds based on word timings or audio length

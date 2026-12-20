@@ -253,7 +253,7 @@ object CoverArtGenerator {
             FileOutputStream(file).use { out ->
                 bitmap.compress(Bitmap.CompressFormat.PNG, 100, out)
             }
-            val path = file.absolutePath
+            val path = AppPaths.relativeToFilesDir(context.filesDir, file)
             Log.d(TAG, "Procedural cover generation successful: $path")
             return path
         } catch (e: Exception) {
@@ -270,12 +270,12 @@ object CoverArtGenerator {
         FileOutputStream(file).use { out ->
             bitmap.compress(Bitmap.CompressFormat.PNG, 100, out)
         }
-        return file.absolutePath
+        return AppPaths.relativeToFilesDir(context.filesDir, file)
     }
 
     fun saveCoverToDeviceGallery(context: Context, sourcePath: String?, title: String): Boolean {
         if (sourcePath.isNullOrBlank()) return false
-        val sourceFile = File(sourcePath)
+        val sourceFile = AppPaths.resolve(context, sourcePath)
         if (!sourceFile.exists()) return false
 
         try {

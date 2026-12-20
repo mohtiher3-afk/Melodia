@@ -51,7 +51,7 @@ class OpenRouterLlmProvider(
 
     override fun isAvailable(): Boolean =
         // HTTPS only: the API key travels in a header, so plain HTTP would leak it.
-        baseUrl.isNotBlank() && baseUrl.startsWith("https://", ignoreCase = true)
+        baseUrl.isNotBlank() && baseUrl.startsWith("https://", ignoreCase = true) && !apiKey.isNullOrBlank()
 
     override suspend fun generate(
         prompt: String,

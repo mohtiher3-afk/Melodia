@@ -8,4 +8,7 @@
     <exclude domain="sharedpref" path="secure_prefs.xml" />
     <exclude domain="database" path="melodia_database-wal" />
     <exclude domain="database" path="melodia_database-shm" />
+    <!-- Downloaded AI models (~600 MB) are re-downloadable; including them
+         can exceed the cloud-backup quota and fail the whole backup. -->
+    <exclude domain="file" path="models/" />
 </full-backup-content>
