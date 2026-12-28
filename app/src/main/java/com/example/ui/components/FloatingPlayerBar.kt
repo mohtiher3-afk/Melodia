@@ -180,7 +180,7 @@ fun FloatingPlayerBar(
 
                         NothingButton(
                             text = "",
-                            onClick = { audioPlayerManager.pauseAudio() },
+                            onClick = { audioPlayerManager.togglePlayPause() },
                             modifier = Modifier
                                 .size(48.dp)
                                 .testTag("floating_play_pause_button"),
@@ -213,7 +213,7 @@ fun FloatingPlayerBar(
                 isPlaying = isPlaying,
                 currentPosition = currentPosition,
                 duration = duration,
-                onTogglePlay = { audioPlayerManager.pauseAudio() },
+                onTogglePlay = { audioPlayerManager.togglePlayPause() },
                 onSeekTo = { pos -> audioPlayerManager.seekTo(pos) },
                 onDismiss = { showExpandedPlayer = false }
             )

@@ -37,4 +37,8 @@ interface SongDao {
 
     @Query("DELETE FROM songs WHERE id = :id")
     suspend fun deleteById(id: Long)
+
+    /** Other songs still referencing the same audio file (imports are deduplicated). */
+    @Query("SELECT COUNT(*) FROM songs WHERE audioUrl = :audioUrl AND id != :excludeId")
+    suspend fun countOtherSongsWithAudioUrl(audioUrl: String, excludeId: Long): Int
 }

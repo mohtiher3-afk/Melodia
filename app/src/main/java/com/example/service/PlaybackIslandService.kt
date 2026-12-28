@@ -71,7 +71,7 @@ class PlaybackIslandService : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
-            ACTION_PLAY_PAUSE -> audio.pauseAudio()
+            ACTION_PLAY_PAUSE -> audio.togglePlayPause()
             ACTION_STOP_PLAYBACK -> audio.stopAudio()
             ACTION_DISMISS_ISLAND -> {
                 islandDismissedForTrack = true
@@ -159,7 +159,7 @@ class PlaybackIslandService : Service() {
             )
             setCallback(object : MediaSession.Callback() {
                 override fun onPlay() {
-                    if (!audio.isPlaying.value) audio.pauseAudio()
+                    if (!audio.isPlaying.value) audio.resumeAudio()
                 }
 
                 override fun onPause() {

@@ -293,6 +293,13 @@
     <string name="status_video_exported">صُدِّر فيديو الكلمات // %1$s</string>
     <string name="status_export_failed_short">فشل التصدير</string>
     <string name="status_video_export_failed">فشل تصدير الفيديو</string>
+    <string name="status_export_cancelled">أُلغي تصدير الفيديو</string>
+    <string name="exporter_cancel">إلغاء التصدير</string>
+    <string name="video_export_4k_fallback">الجهاز لا يدعم ترميز 4K — جارٍ استخدام 1080p بديلًا</string>
+    <string name="video_export_initializing">جارٍ تهيئة المرمّز (%1$d × %2$d @ %3$d إطار/ث)…</string>
+    <string name="video_export_rendering">جارٍ رسم الإطار %1$d/%2$d (%3$dث / %4$dث)…</string>
+    <string name="video_export_muxing_audio">جارٍ دمج الصوت المستورد دون إعادة ترميز…</string>
+    <string name="video_export_finalizing">جارٍ إنهاء حاوية فيديو MP4…</string>
     <string name="status_no_audio">لا صوت مرفق بـ %1$s</string>
     <string name="status_loaded_studio">حُمّل في الاستوديو // %1$s</string>
     <string name="status_tags_updated">حُدّثت وسوم %1$d مسار/مسارات</string>

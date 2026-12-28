@@ -28,43 +28,8 @@ object CoverArtGenerator {
      * Generates cover art locally. This deliberately avoids cloud image APIs and their possible
      * charges; until an on-device diffusion model is installed, the procedural design is used.
      *
-     * @return Absolute file path to the saved cover image.
+     * @return Path of the saved cover image, relative to filesDir.
      */
-    private fun buildMonochromaticPrompt(
-        title: String,
-        genre: String,
-        mood: String,
-        lyrics: String
-    ): String {
-        val genreDesc = when (genre.lowercase(Locale.ROOT)) {
-            "electronic", "edm", "techno", "house" -> "futuristic electronic music with synthesizers and beats"
-            "ambient", "drone" -> "atmospheric ambient soundscapes with slow evolving textures"
-            "rock", "metal", "punk" -> "raw rock music with electric guitars and driving drums"
-            "hip hop", "rap", "trap" -> "hip hop production with heavy beats and bass"
-            "pop" -> "modern pop music with catchy melodies and polished production"
-            "classical", "orchestral" -> "classical orchestral music with strings and piano"
-            "jazz", "blues" -> "jazz improvisation with saxophone, piano, and double bass"
-            "folk", "acoustic" -> "acoustic folk music with guitar and intimate vocals"
-            else -> "music in the $genre genre"
-        }
-
-        val moodDesc = when (mood.lowercase(Locale.ROOT)) {
-            "dark", "melancholic", "sad", "moody" -> "dark, melancholic atmosphere"
-            "energetic", "upbeat", "happy", "bright" -> "energetic, uplifting energy"
-            "chill", "relaxed", "calm", "peaceful" -> "calm, peaceful atmosphere"
-            "intense", "aggressive", "powerful" -> "intense, powerful energy"
-            "dreamy", "ethereal", "surreal" -> "dreamy, ethereal atmosphere"
-            "mysterious", "enigmatic" -> "mysterious, enigmatic mood"
-            else -> "atmospheric mood"
-        }
-
-        return "Monochromatic high-contrast cover art for \"$title\", $genreDesc, $moodDesc. " +
-               "Nothing OS aesthetic: pure black background (#050505), white/gray technical glyphs, " +
-               "single red accent (#D71921), minimal geometric shapes, rounded rectangles, corner ticks, " +
-               "concentric circles, soundwave arcs, matrix dots. No gradients, no photos, no color except red accent. " +
-               "Clean technical illustration style, vector graphics, high contrast, 1:1 aspect ratio."
-    }
-
     suspend fun generateCoverArt(
         context: Context,
         title: String,
@@ -86,9 +51,10 @@ object CoverArtGenerator {
         mood: String
     ): String {
         Log.d(TAG, "Starting procedural cover generation for: $title")
+        var bitmap: Bitmap? = null
         try {
             val size = 1024
-            val bitmap = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
+            bitmap = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
             val canvas = Canvas(bitmap)
 
             // --- Color Palette ---
@@ -260,17 +226,29 @@ object CoverArtGenerator {
             Log.e(TAG, "Failed procedural cover generation", e)
             // Last resort: return a placeholder path or rethrow
             throw e
+        } finally {
+            // The PNG is on disk; free the 1024x1024 bitmap immediately
+            // instead of waiting for GC pressure.
+            bitmap?.recycle()
         }
     }
 
+    /**
+     * Saves [bitmap] as a cover PNG and recycles it: the caller must not
+     * reuse the bitmap after this call.
+     */
     fun saveCoverBitmap(context: Context, bitmap: Bitmap, title: String): String {
-        val coversDir = File(context.filesDir, "covers").apply { mkdirs() }
-        val cleanName = title.lowercase(Locale.ROOT).replace(Regex("[^a-z0-9]"), "_").take(16)
-        val file = File(coversDir, "cover_${cleanName}_${System.currentTimeMillis()}.png")
-        FileOutputStream(file).use { out ->
-            bitmap.compress(Bitmap.CompressFormat.PNG, 100, out)
+        try {
+            val coversDir = File(context.filesDir, "covers").apply { mkdirs() }
+            val cleanName = title.lowercase(Locale.ROOT).replace(Regex("[^a-z0-9]"), "_").take(16)
+            val file = File(coversDir, "cover_${cleanName}_${System.currentTimeMillis()}.png")
+            FileOutputStream(file).use { out ->
+                bitmap.compress(Bitmap.CompressFormat.PNG, 100, out)
+            }
+            return AppPaths.relativeToFilesDir(context.filesDir, file)
+        } finally {
+            bitmap.recycle()
         }
-        return AppPaths.relativeToFilesDir(context.filesDir, file)
     }
 
     fun saveCoverToDeviceGallery(context: Context, sourcePath: String?, title: String): Boolean {
@@ -278,8 +256,9 @@ object CoverArtGenerator {
         val sourceFile = AppPaths.resolve(context, sourcePath)
         if (!sourceFile.exists()) return false
 
+        var bitmap: Bitmap? = null
         try {
-            val bitmap = BitmapFactory.decodeFile(sourceFile.absolutePath) ?: return false
+            bitmap = BitmapFactory.decodeFile(sourceFile.absolutePath) ?: return false
             val safeTitle = title.lowercase(Locale.ROOT).replace(Regex("[^a-z0-9]"), "_").take(20)
             val fileName = "melodia_cover_${safeTitle}_${System.currentTimeMillis()}.png"
 
@@ -316,6 +295,8 @@ object CoverArtGenerator {
             }
         } catch (e: Exception) {
             Log.e(TAG, "Failed to save cover art to device gallery", e)
+        } finally {
+            bitmap?.recycle()
         }
         return false
     }

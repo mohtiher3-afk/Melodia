@@ -21,6 +21,7 @@ import com.example.ui.IslandController
 import com.example.domain.ExportProgressState
 import com.example.domain.ImportedAudioMetadata
 import com.example.domain.LocalAudioImporter
+import com.example.domain.PlayerTrack
 import com.example.domain.LocalModelManager
 import com.example.domain.LocalWhisperEngine
 import com.example.domain.LyricVideoExporter
@@ -852,29 +853,44 @@ class MelodiaViewModel(application: Application) : AndroidViewModel(application)
                 )
             }
 
-            val result = LyricVideoExporter.exportLyricVideo(
-                context = context,
-                songTitle = draft.title,
-                lyrics = draft.lyrics,
-                wordTimings = wordTimings,
-                coverImagePath = draft.coverImagePath,
-                audioUri = audioUri,
-                resolution = resolution,
-                aspectRatio = aspectRatio,
-                bitrateMbps = bitrateMbps,
-                fps = fps,
-                onProgress = { progressRatio, statusText ->
-                    IslandController.update(progressRatio)
-                    _studioState.update { state ->
-                        state.copy(
-                            exportProgress = state.exportProgress.copy(
-                                progress = progressRatio,
-                                statusText = statusText
+            val result = try {
+                LyricVideoExporter.exportLyricVideo(
+                    context = context,
+                    songTitle = draft.title,
+                    lyrics = draft.lyrics,
+                    wordTimings = wordTimings,
+                    coverImagePath = draft.coverImagePath,
+                    audioUri = audioUri,
+                    resolution = resolution,
+                    aspectRatio = aspectRatio,
+                    bitrateMbps = bitrateMbps,
+                    fps = fps,
+                    onProgress = { progressRatio, statusText ->
+                        IslandController.update(progressRatio)
+                        _studioState.update { state ->
+                            state.copy(
+                                exportProgress = state.exportProgress.copy(
+                                    progress = progressRatio,
+                                    statusText = statusText
+                                )
                             )
-                        )
+                        }
                     }
+                )
+            } catch (e: CancellationException) {
+                IslandController.fail(s(R.string.status_export_cancelled))
+                _studioState.update {
+                    it.copy(
+                        exportProgress = ExportProgressState(
+                            isExporting = false,
+                            progress = 0f,
+                            statusText = s(R.string.status_export_cancelled)
+                        ),
+                        statusMessage = s(R.string.status_export_cancelled)
+                    )
                 }
-            )
+                throw e
+            }
 
             result.onSuccess { file ->
                 IslandController.done(s(R.string.island_export_complete))
@@ -905,19 +921,41 @@ class MelodiaViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
+    /** Cancels a running lyric-video export; the partial MP4 is deleted. */
+    fun cancelExport() {
+        exportJob?.cancel()
+    }
+
     fun playSong(song: Song) {
         val url = song.audioUrl
         if (url.isNullOrBlank()) {
             _studioState.update { it.copy(statusMessage = s(R.string.status_no_audio, song.title)) }
             return
         }
-        audioPlayerManager.playTrack(
-            url = url,
-            title = song.title,
-            artist = "${song.genre} // ${song.mood}",
-            lyrics = song.lyrics,
-            coverPath = song.coverImagePath
-        )
+        // Queue the whole library (playable songs only) so Repeat/Shuffle
+        // have somewhere to go at the end of this track.
+        val playable = savedSongs.value.filter { !it.audioUrl.isNullOrBlank() }
+        val queue = playable.map {
+            PlayerTrack(
+                url = it.audioUrl!!,
+                title = it.title,
+                artist = "${it.genre} // ${it.mood}",
+                lyrics = it.lyrics,
+                coverPath = it.coverImagePath
+            )
+        }
+        val startIndex = playable.indexOfFirst { it.id == song.id }
+        if (queue.isNotEmpty() && startIndex >= 0) {
+            audioPlayerManager.playQueue(queue, startIndex)
+        } else {
+            audioPlayerManager.playTrack(
+                url = url,
+                title = song.title,
+                artist = "${song.genre} // ${song.mood}",
+                lyrics = song.lyrics,
+                coverPath = song.coverImagePath
+            )
+        }
     }
 
     fun loadSongIntoStudio(song: Song) {
@@ -955,7 +993,25 @@ class MelodiaViewModel(application: Application) : AndroidViewModel(application)
 
     fun deleteSong(song: Song) {
         viewModelScope.launch {
+            val audioUrl = song.audioUrl
+            val otherReferences = if (!audioUrl.isNullOrBlank()) {
+                repository.countOtherSongsWithAudioUrl(audioUrl, song.id)
+            } else {
+                0
+            }
+            if (!audioUrl.isNullOrBlank() &&
+                audioPlayerManager.currentUrl.value == audioUrl
+            ) {
+                audioPlayerManager.stopAudio()
+            }
             repository.deleteSong(song)
+            // Remove the imported copy too, unless a deduplicated sibling
+            // song still points at the same file.
+            LocalAudioImporter.deleteImportedFileIfUnreferenced(
+                filesDir = getApplication<Application>().filesDir,
+                storedPath = audioUrl,
+                otherReferenceCount = otherReferences
+            )
         }
     }
 
