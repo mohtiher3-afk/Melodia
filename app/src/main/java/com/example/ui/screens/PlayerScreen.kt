@@ -405,7 +405,7 @@ fun PlayerScreen(
 
                 NothingButton(
                     text = "",
-                    onClick = { audioPlayerManager.pauseAudio() },
+                    onClick = { audioPlayerManager.togglePlayPause() },
                     modifier = Modifier
                         .size(72.dp)
                         .testTag("player_main_play_pause_button"),

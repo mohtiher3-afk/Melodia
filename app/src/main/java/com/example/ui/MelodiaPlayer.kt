@@ -177,7 +177,7 @@ fun MelodiaPlayer(
 
                         NothingButton(
                             text = "",
-                            onClick = { audioPlayerManager.pauseAudio() },
+                            onClick = { audioPlayerManager.togglePlayPause() },
                             modifier = Modifier
                                 .size(48.dp)
                                 .testTag("melodia_play_pause_button"),
@@ -210,7 +210,7 @@ fun MelodiaPlayer(
                 isPlaying = isPlaying,
                 currentPosition = currentPosition,
                 duration = duration,
-                onTogglePlay = { audioPlayerManager.pauseAudio() },
+                onTogglePlay = { audioPlayerManager.togglePlayPause() },
                 onSeekTo = { pos -> audioPlayerManager.seekTo(pos) },
                 onDismiss = { showExpandedPlayer = false }
             )

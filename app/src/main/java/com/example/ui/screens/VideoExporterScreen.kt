@@ -251,6 +251,12 @@ fun VideoExporterScreen(
                         color = NothingRed,
                         trackColor = NothingBorder
                     )
+                    NothingButton(
+                        text = stringResource(R.string.exporter_cancel),
+                        onClick = { viewModel.cancelExport() },
+                        style = NothingButtonStyle.Secondary,
+                        modifier = Modifier.fillMaxWidth().testTag("video_export_cancel_button")
+                    )
                 }
             }
         }

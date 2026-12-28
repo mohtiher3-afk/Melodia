@@ -305,6 +305,13 @@ Use [Verse 1], [Chorus], [Bridge] tags to structure the song.</string>
     <string name="status_video_exported">Lyric Video Exported // %1$s</string>
     <string name="status_export_failed_short">Export failed</string>
     <string name="status_video_export_failed">Video export failed</string>
+    <string name="status_export_cancelled">Video export cancelled</string>
+    <string name="exporter_cancel">CANCEL EXPORT</string>
+    <string name="video_export_4k_fallback">4K unsupported by hardware encoder — using 1080p HD fallback</string>
+    <string name="video_export_initializing">Initializing encoder (%1$d x %2$d @ %3$dfps)…</string>
+    <string name="video_export_rendering">Rendering frame %1$d/%2$d (%3$ds / %4$ds)…</string>
+    <string name="video_export_muxing_audio">Muxing imported audio without re-encoding…</string>
+    <string name="video_export_finalizing">Finalizing MP4 video container…</string>
     <string name="status_no_audio">No audio attached to %1$s</string>
     <string name="status_loaded_studio">Loaded into Studio // %1$s</string>
     <string name="status_tags_updated">Tags updated for %1$d track(s)</string>

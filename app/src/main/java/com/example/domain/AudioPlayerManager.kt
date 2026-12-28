@@ -15,10 +15,73 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.delay
+import java.util.concurrent.atomic.AtomicLong
+import kotlin.random.Random
 
 private const val TAG = "AudioPlayerManager"
 
 enum class RepeatMode { OFF, ALL, ONE }
+
+/** One playable item in the player's queue. */
+data class PlayerTrack(
+    val url: String,
+    val title: String = "Melodia Track",
+    val artist: String = "Melodia Studio",
+    val lyrics: String = "",
+    val coverPath: String? = null
+)
+
+/**
+ * Pure end-of-track selection so Repeat/Shuffle behaviour is unit-testable
+ * without a MediaPlayer.
+ *
+ * - Repeat ONE always replays the current track.
+ * - Shuffle picks an unplayed track other than the current one; when every
+ *   track has played it stops unless Repeat ALL starts a fresh shuffled pass.
+ * - Sequential playback advances by one, wrapping only under Repeat ALL.
+ * Returns null when playback should stop at the end of the queue.
+ */
+object PlaybackQueuePolicy {
+    fun nextIndex(
+        currentIndex: Int,
+        queueSize: Int,
+        repeatMode: RepeatMode,
+        shuffle: Boolean,
+        playedIndices: Set<Int> = emptySet(),
+        random: Random = Random.Default
+    ): Int? {
+        if (queueSize <= 0 || currentIndex !in 0 until queueSize) return null
+        if (repeatMode == RepeatMode.ONE) return currentIndex
+        if (shuffle) {
+            val unplayed = (0 until queueSize).filter { it != currentIndex && it !in playedIndices }
+            if (unplayed.isNotEmpty()) return unplayed[random.nextInt(unplayed.size)]
+            if (repeatMode != RepeatMode.ALL) return null
+            if (queueSize == 1) return currentIndex
+            val others = (0 until queueSize).filter { it != currentIndex }
+            return others[random.nextInt(others.size)]
+        }
+        val next = currentIndex + 1
+        return when {
+            next < queueSize -> next
+            repeatMode == RepeatMode.ALL -> 0
+            else -> null
+        }
+    }
+}
+
+/**
+ * Generation token guarding asynchronous player callbacks. Every new track
+ * and every stop advances the generation; a `prepareAsync`/completion/error
+ * callback captured for an older generation must not start, stop, or
+ * otherwise disturb the track that superseded it.
+ */
+class GenerationGuard {
+    private val generation = AtomicLong(0)
+    fun next(): Long = generation.incrementAndGet()
+    fun invalidate(): Long = generation.incrementAndGet()
+    fun isCurrent(candidate: Long): Boolean = generation.get() == candidate
+    fun current(): Long = generation.get()
+}
 
 class AudioPlayerManager private constructor(private val context: Context) {
     private var mediaPlayer: MediaPlayer? = null
@@ -121,6 +184,13 @@ class AudioPlayerManager private constructor(private val context: Context) {
 
     private var positionJob: Job? = null
 
+    private val generationGuard = GenerationGuard()
+    @Volatile
+    private var preparedGeneration: Long = -1L
+    private var queue: List<PlayerTrack> = emptyList()
+    private var queueIndex: Int = -1
+    private val playedIndices = mutableSetOf<Int>()
+
     fun playTrack(
         url: String,
         title: String = "Melodia Track",
@@ -128,35 +198,59 @@ class AudioPlayerManager private constructor(private val context: Context) {
         lyrics: String = "",
         coverPath: String? = null
     ) {
-        _currentTitle.value = title
-        _currentArtist.value = artist
-        _currentLyrics.value = lyrics
-        _currentCoverPath.value = coverPath
+        playQueue(listOf(PlayerTrack(url, title, artist, lyrics, coverPath)), 0)
+    }
 
-        playAudio(url)
+    /**
+     * Plays [tracks] starting at [startIndex]; Repeat/Shuffle then decide
+     * what happens at the end of each track. Tapping the track that is
+     * already loaded toggles pause/resume (existing UI behaviour) while
+     * still adopting the new queue.
+     */
+    fun playQueue(tracks: List<PlayerTrack>, startIndex: Int) {
+        if (tracks.isEmpty() || startIndex !in tracks.indices) return
+        queue = tracks
+        queueIndex = startIndex
+        playedIndices.clear()
+        playedIndices.add(startIndex)
+        val track = tracks[startIndex]
+        applyTrackMetadata(track)
+        if (_currentUrl.value == track.url && mediaPlayer != null) {
+            PlaybackIslandService.start(context)
+            togglePlayPause()
+            return
+        }
+        playAudioInternal(track.url)
+    }
+
+    private fun applyTrackMetadata(track: PlayerTrack) {
+        _currentTitle.value = track.title
+        _currentArtist.value = track.artist
+        _currentLyrics.value = track.lyrics
+        _currentCoverPath.value = track.coverPath
     }
 
     fun playAudio(url: String) {
-        try {
-            if (_currentUrl.value == url && mediaPlayer != null) {
-                PlaybackIslandService.start(context)
-                mediaPlayer?.let { mp ->
-                    if (mp.isPlaying) {
-                        pauseAudio()
-                    } else {
-                        if (_currentPosition.value >= _duration.value.coerceAtLeast(100) - 500) {
-                            mp.seekTo(0)
-                            _currentPosition.value = 0
-                        }
-                        mp.start()
-                        _isPlaying.value = true
-                        startPositionUpdates()
-                    }
-                }
-                return
-            }
+        if (_currentUrl.value == url && mediaPlayer != null) {
+            PlaybackIslandService.start(context)
+            togglePlayPause()
+            return
+        }
+        // A bare URL has no queue context: it becomes a one-track queue so
+        // Repeat ONE still works and Shuffle/Repeat ALL end cleanly.
+        queue = listOf(
+            PlayerTrack(url, _currentTitle.value, _currentArtist.value, _currentLyrics.value, _currentCoverPath.value)
+        )
+        queueIndex = 0
+        playedIndices.clear()
+        playedIndices.add(0)
+        playAudioInternal(url)
+    }
 
+    private fun playAudioInternal(url: String) {
+        try {
             stopAudio()
+            val generation = generationGuard.next()
             // Do not start a new track while another app holds audio focus.
             if (!requestAudioFocus()) {
                 Log.w(TAG, "Audio focus not granted; playback postponed")
@@ -186,36 +280,86 @@ class AudioPlayerManager private constructor(private val context: Context) {
                     }
                     setDataSource(AppPaths.resolvePath(context, rawPath))
                 }
-                prepareAsync()
+                // Listeners are registered before prepareAsync and capture
+                // this track's generation: a superseded/stopped track can
+                // neither start itself nor stop its replacement.
                 setOnPreparedListener { mp ->
+                    if (!generationGuard.isCurrent(generation) || mediaPlayer !== mp) return@setOnPreparedListener
+                    preparedGeneration = generation
                     mp.start()
                     mp.setVolume(_volume.value, _volume.value)
                     _isPlaying.value = true
                     _currentUrl.value = url
                     _duration.value = mp.duration.coerceAtLeast(0)
-                    startPositionUpdates()
+                    startPositionUpdates(generation)
                 }
                 setOnCompletionListener { mp ->
-                    positionJob?.cancel()
-                    _isPlaying.value = false
-                    _currentPosition.value = mp.duration.coerceAtLeast(0)
+                    if (!generationGuard.isCurrent(generation) || mediaPlayer !== mp) return@setOnCompletionListener
+                    onTrackCompleted(mp)
                 }
-                setOnErrorListener { _, what, extra ->
-                    Log.e("AudioPlayerManager", "MediaPlayer error: what=$what, extra=$extra")
-                    stopAudio()
+                setOnErrorListener { mp, what, extra ->
+                    Log.e(TAG, "MediaPlayer error: what=$what, extra=$extra")
+                    if (generationGuard.isCurrent(generation) && mediaPlayer === mp) {
+                        stopAudio()
+                    }
                     true
                 }
+                prepareAsync()
             }
         } catch (e: Exception) {
-            Log.e("AudioPlayerManager", "Failed to play audio stream from URL: $url", e)
+            Log.e(TAG, "Failed to play audio stream from URL: $url", e)
             stopAudio()
         }
     }
 
-    private fun startPositionUpdates() {
+    private fun onTrackCompleted(mp: MediaPlayer) {
+        positionJob?.cancel()
+        val nextIndex = PlaybackQueuePolicy.nextIndex(
+            currentIndex = queueIndex,
+            queueSize = queue.size,
+            repeatMode = _repeatMode.value,
+            shuffle = _shuffleMode.value,
+            playedIndices = playedIndices
+        )
+        when {
+            nextIndex == null -> {
+                _isPlaying.value = false
+                _currentPosition.value = mp.duration.coerceAtLeast(0)
+            }
+            nextIndex == queueIndex -> {
+                // Repeat ONE (or a one-track Repeat ALL/Shuffle queue).
+                try {
+                    mp.seekTo(0)
+                    _currentPosition.value = 0
+                    mp.start()
+                    _isPlaying.value = true
+                    startPositionUpdates(preparedGeneration)
+                } catch (e: Exception) {
+                    Log.e(TAG, "Error repeating track", e)
+                    _isPlaying.value = false
+                }
+            }
+            else -> {
+                if (_shuffleMode.value && _repeatMode.value == RepeatMode.ALL &&
+                    playedIndices.size >= queue.size
+                ) {
+                    // Fresh shuffled pass.
+                    playedIndices.clear()
+                    playedIndices.add(queueIndex)
+                }
+                queueIndex = nextIndex
+                playedIndices.add(nextIndex)
+                val track = queue[nextIndex]
+                applyTrackMetadata(track)
+                playAudioInternal(track.url)
+            }
+        }
+    }
+
+    private fun startPositionUpdates(generation: Long) {
         positionJob?.cancel()
         positionJob = CoroutineScope(Dispatchers.Default).launch {
-            while (_isPlaying.value) {
+            while (_isPlaying.value && generationGuard.isCurrent(generation)) {
                 mediaPlayer?.let { mp ->
                     if (mp.isPlaying) {
                         _currentPosition.value = mp.currentPosition
@@ -237,7 +381,7 @@ class AudioPlayerManager private constructor(private val context: Context) {
                 if (!_isPlaying.value) {
                     mp.start()
                     _isPlaying.value = true
-                    startPositionUpdates()
+                    startPositionUpdates(preparedGeneration)
                 }
             } ?: run {
                 _currentUrl.value?.let { url ->
@@ -261,24 +405,66 @@ class AudioPlayerManager private constructor(private val context: Context) {
         }
     }
 
+    /** Pauses playback. Never starts a paused track (see [togglePlayPause]). */
     fun pauseAudio() {
         try {
             mediaPlayer?.let {
                 if (it.isPlaying) {
                     it.pause()
                     _isPlaying.value = false
-                } else {
-                    it.start()
-                    _isPlaying.value = true
-                    startPositionUpdates()
                 }
             }
         } catch (e: Exception) {
-            Log.e("AudioPlayerManager", "Error toggling pause", e)
+            Log.e(TAG, "Error pausing playback", e)
+        }
+    }
+
+    /** Resumes a prepared, paused track. Never pauses a playing track. */
+    fun resumeAudio() {
+        try {
+            mediaPlayer?.let { mp ->
+                if (!mp.isPlaying && preparedGeneration >= 0 &&
+                    generationGuard.isCurrent(preparedGeneration)
+                ) {
+                    if (_currentPosition.value >= _duration.value.coerceAtLeast(100) - 500 &&
+                        _duration.value > 0
+                    ) {
+                        mp.seekTo(0)
+                        _currentPosition.value = 0
+                    }
+                    mp.start()
+                    _isPlaying.value = true
+                    startPositionUpdates(preparedGeneration)
+                }
+            }
+        } catch (e: Exception) {
+            Log.e(TAG, "Error resuming playback", e)
+        }
+    }
+
+    /** Play/pause toggle for UI buttons and the media-session play-pause action. */
+    fun togglePlayPause() {
+        val mp = mediaPlayer ?: return
+        try {
+            when {
+                mp.isPlaying -> pauseAudio()
+                preparedGeneration >= 0 && generationGuard.isCurrent(preparedGeneration) -> resumeAudio()
+                else -> {
+                    // Still preparing: toggling cancels the pending track
+                    // instead of calling start() before onPrepared.
+                    stopAudio()
+                }
+            }
+        } catch (e: Exception) {
+            Log.e(TAG, "Error toggling playback", e)
         }
     }
 
     fun stopAudio() {
+        // Invalidate first so any in-flight prepare/completion callback for
+        // the outgoing track is ignored when it eventually fires.
+        generationGuard.invalidate()
+        preparedGeneration = -1L
         try {
             positionJob?.cancel()
             mediaPlayer?.apply {

@@ -16,6 +16,24 @@ import java.util.TimeZone
 
 object LyricsExportManager {
 
+    /**
+     * Escapes user-controlled text (title, lyrics, metadata) for the HTML
+     * inside the Word .doc export, so markup in a song cannot break the
+     * document structure or inject elements into it.
+     */
+    internal fun escapeHtml(text: String): String = buildString(text.length) {
+        for (ch in text) {
+            when (ch) {
+                '&' -> append("&amp;")
+                '<' -> append("&lt;")
+                '>' -> append("&gt;")
+                '"' -> append("&quot;")
+                '\'' -> append("&#39;")
+                else -> append(ch)
+            }
+        }
+    }
+
     fun formatTimestamp(ms: Long): String {
         val totalSeconds = ms / 1000
         val minutes = totalSeconds / 60
@@ -89,11 +107,11 @@ object LyricsExportManager {
         val sectionsHtml = StringBuilder()
         sections.forEach { section ->
             sectionsHtml.appendLine("<div class='section-block'>")
-            sectionsHtml.appendLine("<div class='section-title'>[${section.name.uppercase(Locale.ROOT)}] <span class='timing'>(${formatTimestamp(section.startTimeMs)} - ${formatTimestamp(section.endTimeMs)})</span></div>")
+            sectionsHtml.appendLine("<div class='section-title'>[${escapeHtml(section.name.uppercase(Locale.ROOT))}] <span class='timing'>(${formatTimestamp(section.startTimeMs)} - ${formatTimestamp(section.endTimeMs)})</span></div>")
             section.text.lines().forEach { line ->
                 val trimmed = line.trim()
                 if (trimmed.isNotBlank()) {
-                    sectionsHtml.appendLine("<p class='lyric-line'>$trimmed</p>")
+                    sectionsHtml.appendLine("<p class='lyric-line'>${escapeHtml(trimmed)}</p>")
                 }
             }
             sectionsHtml.appendLine("</div>")
@@ -103,7 +121,7 @@ object LyricsExportManager {
             <html xmlns:o='urn:schemas-microsoft-com:office:office' xmlns:w='urn:schemas-microsoft-com:office:word' xmlns='http://www.w3.org/TR/REC-html40'>
             <head>
                 <meta charset='utf-8'>
-                <title>${song.title} - Lyrics Document</title>
+                <title>${escapeHtml(song.title)} - Lyrics Document</title>
                 <style>
                     body {
                         font-family: 'Segoe UI', Calibri, Arial, sans-serif;
@@ -166,11 +184,11 @@ object LyricsExportManager {
             <body>
                 <div class='header-box'>
                     <div class='app-badge'>Melodia Studio // Nothing OS Music AI</div>
-                    <h1>${song.title}</h1>
+                    <h1>${escapeHtml(song.title)}</h1>
                     <div class='meta-info'>
-                        <strong>Genre:</strong> ${song.genre} &nbsp;|&nbsp;
-                        <strong>Mood:</strong> ${song.mood} &nbsp;|&nbsp;
-                        <strong>Language:</strong> ${song.language} &nbsp;|&nbsp;
+                        <strong>Genre:</strong> ${escapeHtml(song.genre)} &nbsp;|&nbsp;
+                        <strong>Mood:</strong> ${escapeHtml(song.mood)} &nbsp;|&nbsp;
+                        <strong>Language:</strong> ${escapeHtml(song.language)} &nbsp;|&nbsp;
                         <strong>Date:</strong> $dateStr
                     </div>
                 </div>

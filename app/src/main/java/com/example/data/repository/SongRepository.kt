@@ -19,4 +19,7 @@ class SongRepository(private val songDao: SongDao) {
     suspend fun deleteSong(song: Song) = songDao.deleteSong(song)
 
     suspend fun deleteById(id: Long) = songDao.deleteById(id)
+
+    suspend fun countOtherSongsWithAudioUrl(audioUrl: String, excludeId: Long): Int =
+        songDao.countOtherSongsWithAudioUrl(audioUrl, excludeId)
 }

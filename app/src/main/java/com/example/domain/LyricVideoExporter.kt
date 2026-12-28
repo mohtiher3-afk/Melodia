@@ -23,7 +23,11 @@ import android.text.SpannableString
 import android.text.TextPaint
 import android.text.style.ReplacementSpan
 import android.util.Log
+import com.example.R
 import com.example.network.WordTiming
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -102,17 +106,23 @@ object LyricVideoExporter {
         fps: Int = 30,
         onProgress: (Float, String) -> Unit
     ): Result<File> = withContext(Dispatchers.IO) {
+        // Cancellation is real: the frame, drain and audio-mux loops call
+        // ensureActive(), a cancelled export deletes its partial MP4, and
+        // CancellationException propagates instead of becoming Result.failure.
+        currentCoroutineContext().ensureActive()
+        var outputFile: File? = null
         var videoCodec: MediaCodec? = null
         var muxer: MediaMuxer? = null
         var audioExtractor: MediaExtractor? = null
         var frameRenderer: EncoderInputSurface? = null
         var frameBitmap: Bitmap? = null
+        var coverBitmap: Bitmap? = null
         var muxerStarted = false
         try {
             var selectedRes = resolution
             if (resolution == VideoResolution.RES_4K && !checkIs4KSupported(aspectRatio)) {
                 Log.w(TAG, "4K resolution requested but unsupported by hardware encoder. Falling back to 1080p.")
-                onProgress(0.05f, "4K unsupported by hardware encoder — using 1080p HD fallback")
+                onProgress(0.05f, context.getString(R.string.video_export_4k_fallback))
                 selectedRes = VideoResolution.RES_1080P
             }
 
@@ -124,9 +134,9 @@ object LyricVideoExporter {
                     ?: context.filesDir,
                 "exported_videos"
             ).apply { mkdirs() }
-            val outputFile = File(outputDir, "Melodia_${System.currentTimeMillis()}.mp4")
+            outputFile = File(outputDir, "Melodia_${System.currentTimeMillis()}.mp4")
 
-            onProgress(0.1f, "Initializing encoder ($width x $height @ ${fps}fps)...")
+            onProgress(0.1f, context.getString(R.string.video_export_initializing, width, height, fps))
 
             val format = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, width, height).apply {
                 setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface)
@@ -176,7 +186,7 @@ object LyricVideoExporter {
             }
 
             // Prepare cover background bitmap
-            val coverBitmap: Bitmap? = coverImagePath?.let { path ->
+            coverBitmap = coverImagePath?.let { path ->
                 val coverFile = AppPaths.resolve(context, path)
                 if (coverFile.exists()) BitmapFactory.decodeFile(coverFile.absolutePath) else null
             }
@@ -194,6 +204,7 @@ object LyricVideoExporter {
 
             // Render frames
             for (frameIndex in 0 until totalFrames) {
+                currentCoroutineContext().ensureActive()
                 val currentTimeMs = framePresentationTimeNs(frameIndex, fps) / 1_000_000L
 
                 drawVideoFrame(
@@ -236,7 +247,13 @@ object LyricVideoExporter {
                     val progressRatio = 0.1f + (0.8f * (frameIndex.toFloat() / totalFrames.toFloat()))
                     val currentSec = currentTimeMs / 1000
                     val totalSec = totalDurationMs / 1000
-                    onProgress(progressRatio, "Rendering frame $frameIndex/$totalFrames (${currentSec}s / ${totalSec}s)...")
+                    onProgress(
+                        progressRatio,
+                        context.getString(
+                            R.string.video_export_rendering,
+                            frameIndex, totalFrames, currentSec, totalSec
+                        )
+                    )
                 }
             }
 
@@ -247,6 +264,7 @@ object LyricVideoExporter {
             var isDone = false
             var idlePolls = 0
             while (!isDone) {
+                currentCoroutineContext().ensureActive()
                 val encoderStatus = videoCodec.dequeueOutputBuffer(bufferInfo, 10_000L)
                 if (encoderStatus == MediaCodec.INFO_TRY_AGAIN_LATER) {
                     // Keep waiting for END_OF_STREAM (up to ~5 s without output) so the last frames are not cut off.
@@ -269,10 +287,11 @@ object LyricVideoExporter {
             }
 
             if (audioExtractor != null && audioTrackIndex >= 0 && muxerStarted) {
-                onProgress(0.9f, "Muxing imported audio without re-encoding...")
+                onProgress(0.9f, context.getString(R.string.video_export_muxing_audio))
                 val audioBuffer = ByteBuffer.allocate(1024 * 1024)
                 val audioInfo = MediaCodec.BufferInfo()
                 while (true) {
+                    currentCoroutineContext().ensureActive()
                     audioBuffer.clear()
                     val sampleSize = audioExtractor!!.readSampleData(audioBuffer, 0)
                     if (sampleSize < 0) break
@@ -286,12 +305,18 @@ object LyricVideoExporter {
                 }
             }
 
-            onProgress(0.95f, "Finalizing MP4 video container...")
+            onProgress(0.95f, context.getString(R.string.video_export_finalizing))
             audioExtractor?.release()
             audioExtractor = null
+            currentCoroutineContext().ensureActive()
             Result.success(outputFile)
+        } catch (e: CancellationException) {
+            Log.d(TAG, "Lyric video export cancelled; deleting partial output")
+            outputFile?.delete()
+            throw e
         } catch (e: Exception) {
             Log.e(TAG, "Error encoding lyric video", e)
+            outputFile?.delete()
             Result.failure(e)
         } finally {
             try {
@@ -302,6 +327,7 @@ object LyricVideoExporter {
             try {
                 frameRenderer?.release()
                 frameBitmap?.recycle()
+                coverBitmap?.recycle()
             } catch (e: Exception) {
                 Log.e(TAG, "Error releasing frame renderer", e)
             }

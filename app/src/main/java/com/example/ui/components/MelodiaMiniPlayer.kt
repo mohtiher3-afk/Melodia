@@ -196,7 +196,7 @@ fun MelodiaMiniPlayer(
 
                     NothingButton(
                         text = "",
-                        onClick = { audioPlayerManager.pauseAudio() },
+                        onClick = { audioPlayerManager.togglePlayPause() },
                         modifier = Modifier
                             .size(40.dp)
                             .testTag("mini_play_pause_button"),
